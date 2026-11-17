@@ -74,7 +74,7 @@ def test_release_metadata_validator_passes_for_repository_state():
     )
 
     assert completed.returncode == 0, completed.stderr
-    assert "3.2.4" in completed.stdout
+    assert "3.2.5" in completed.stdout
 
 
 def _config_load_calls(path: Path):
@@ -197,3 +197,9 @@ def test_production_job_starts_the_updater_and_smoke_prints_logs():
     smoke_source = (ROOT / "scripts/ci/smoke_local.sh").read_text(encoding="utf-8")
     assert smoke_source.count("show_failure\n      exit 1") == 1
     assert smoke_source.count("show_failure\n    exit 1") == 1
+
+
+def test_trivy_jobs_share_a_resource_group():
+    pipeline = yaml.safe_load((ROOT / ".gitlab-ci.yml").read_text(encoding="utf-8"))
+    assert pipeline["security:trivy-repository"]["resource_group"] == "trivy-docker02"
+    assert pipeline["security:image"]["resource_group"] == "trivy-docker02"

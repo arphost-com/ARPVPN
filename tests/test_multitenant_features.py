@@ -863,3 +863,14 @@ def test_traffic_json_save_keeps_old_file_when_write_fails(monkeypatch):
     monkeypatch.setattr(driver, "get_session_and_stored_data", lambda: {datetime(2026, 1, 2): {}})
     driver.save_data()
     assert json.loads(traffic_path.read_text(encoding="utf-8")) == {"02/01/2026 00:00:00": {}}
+
+
+def test_router_reexports_request_parsers():
+    from arpvpn.web import parsers
+
+    for name in ("parse_json_payload", "parse_email_address", "parse_boolean_value",
+                 "parse_integer_value", "parse_tls_server_name", "parse_role_value"):
+        assert getattr(router_module, name) is getattr(parsers, name)
+    with Flask(__name__).test_request_context():
+        assert parsers.parse_email_address(" Admin@Example.com ") == "admin@example.com"
+        assert parsers.parse_string_or_list_lines("a\r\nb\n", "routes") == ["a", "b"]

@@ -101,6 +101,9 @@ security:semgrep:
 security:trivy-repository:
   extends: .branch_job
   stage: security
+  # Trivy locks its shared cache on the runner, so scans from parallel
+  # pipelines wait for each other instead of failing.
+  resource_group: trivy-docker02
   needs:
     - validate:repository
   script:
@@ -218,6 +221,9 @@ build:image:
 security:image:
   extends: .branch_job
   stage: image_security
+  # Trivy locks its shared cache on the runner, so scans from parallel
+  # pipelines wait for each other instead of failing.
+  resource_group: trivy-docker02
   needs:
     - job: build:image
       artifacts: true

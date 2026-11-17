@@ -22,7 +22,7 @@ copyright = '2021, José Antonio Mazón San Bartolomé'
 author = 'José Antonio Mazón San Bartolomé'
 
 # The full version, including alpha/beta/rc tags
-release = '3.2.4'
+release = '3.2.5'
 
 
 # -- General configuration ---------------------------------------------------

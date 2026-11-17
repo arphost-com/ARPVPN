@@ -6,6 +6,18 @@ All notable changes to this project will be documented here.
 .. note::
     ARPVPN is adhered to `Semantic Versioning <https://semver.org/>`__.
 
+3.2.5
+-----
+
+* The request value parsers (JSON body, booleans, integers, emails, roles,
+  tenant status, TLS mode and server name, IP and line lists) moved out of
+  ``router.py`` into ``arpvpn/web/parsers.py``. ``router.py`` imports them under
+  the same names, so behavior does not change. This is the first step in
+  splitting the 8,000 line router into smaller modules.
+* The two Trivy scan jobs share a resource group, so scans from parallel
+  pipelines on docker02 wait for each other instead of failing on Trivy's
+  cache lock.
+
 3.2.4
 -----
 
