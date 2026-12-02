@@ -24,6 +24,10 @@ All notable changes to this project will be documented here.
   link's target changed. Files are now created exclusively and the mode and
   owner are set on the open file, and the update log is never opened through a
   symlink.
+* WireGuard interface files and ``arpvpn.yaml`` are now written readable by the
+  application user only. They hold private keys and were created world readable,
+  which is what the ``wg0.conf is world accessible`` warning from ``wg-quick``
+  was about. Existing files are corrected the next time they are saved.
 
 3.2.5
 -----
