@@ -219,3 +219,14 @@ def test_compose_never_pulls_the_updater_image():
 def test_up_script_passes_the_checked_data_folder_to_compose():
     source = (ROOT / "docker/up.sh").read_text(encoding="utf-8")
     assert source.index('export DATA_FOLDER="$data_folder"') < source.index("exec docker compose")
+
+
+def test_docker02_smoke_checks_a_fresh_install_before_pruning():
+    pipeline = load_pipeline()
+    script = pipeline["smoke:docker02"]["script"]
+    assert script.index("./scripts/ci/smoke_fresh_install.sh") < script.index("./scripts/ci/prune_images.sh")
+    source = (ROOT / "scripts/ci/smoke_fresh_install.sh").read_text(encoding="utf-8")
+    assert "trap cleanup EXIT" in source
+    assert '-p "127.0.0.1:${http_port}:8085"' in source
+    assert "--network host" not in source
+

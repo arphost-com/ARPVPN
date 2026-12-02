@@ -303,6 +303,7 @@ smoke:docker02:
     url: "$STAGING_URL"
   script:
     - ./scripts/ci/smoke_local.sh
+    - ./scripts/ci/smoke_fresh_install.sh
     - ./scripts/ci/prune_images.sh
 
 publish:validated-image:

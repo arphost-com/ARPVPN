@@ -137,6 +137,7 @@ sudo systemctl enable --now arpvpn.service
 - `DATA_FOLDER`: host folder for config, users, keys and logs. Back it up.
 - `ARPVPN_CONTAINER_NAME`: make it unique when running more than one ARPVPN per host.
 - `ARPVPN_SECURE_COOKIES`: `0` allows HTTP and HTTPS logins, `1` is HTTPS only.
+- `ARPVPN_FIRST_RUN_HTTPS`: `1` (default) makes a fresh install serve HTTPS with a self-signed certificate from the first start and redirect HTTP to it. Set `0` behind a TLS reverse proxy.
 - `ARPVPN_IMAGE`, `ARPVPN_UID`, `ARPVPN_GID`, `ARPVPN_RUNTIME_USER`: leave at defaults unless you know you need them.
 
 Every other variable, including API rate limits and feature flags, is listed in the

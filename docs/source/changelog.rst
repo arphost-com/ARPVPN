@@ -33,6 +33,15 @@ All notable changes to this project will be documented here.
   A route for the server's own LAN replaced the kernel's route for it, so the
   interface started once and then failed every later start with ``Nexthop has
   invalid gateway``, and stopping it removed the server's route to its LAN.
+* A fresh install now serves HTTPS from its first start. With no accounts yet and
+  plain HTTP configured, ARPVPN creates a self-signed certificate for the
+  server's address, adds the HTTPS listener on 8086 and redirects 8085 to it, so
+  the first admin password is never sent in clear text. Set
+  ``ARPVPN_FIRST_RUN_HTTPS=0`` behind a TLS reverse proxy. Installs that already
+  have accounts are not changed.
+* Self-signed certificates for an IP address now carry the address as an IP
+  subject alternative name. They used a DNS entry, which browsers never match
+  against an IP.
 
 3.2.5
 -----

@@ -22,6 +22,9 @@ services:
       # Use 0 to allow HTTP + HTTPS mixed access when redirect is disabled.
       # Set to 1 to force secure cookies in strict HTTPS environments.
       ARPVPN_SECURE_COOKIES: "${ARPVPN_SECURE_COOKIES:-0}"
+      # A fresh install serves HTTPS with a self-signed certificate from the first
+      # start and redirects HTTP to it. Set to 0 behind a TLS reverse proxy.
+      ARPVPN_FIRST_RUN_HTTPS: "${ARPVPN_FIRST_RUN_HTTPS:-1}"
       # HTTP bind port inside the container (host network mode uses this directly).
       ARPVPN_HTTP_PORT: "${ARPVPN_HTTP_PORT:-8085}"
       # HTTPS bind port inside the container (when TLS mode is enabled).
