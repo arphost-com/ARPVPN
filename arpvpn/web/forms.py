@@ -3,7 +3,7 @@ import json
 import re
 from secrets import randbelow
 from shutil import which
-from typing import List, Tuple
+from typing import Dict, List, Tuple
 
 from flask_login import current_user
 from flask_wtf import FlaskForm
@@ -675,9 +675,6 @@ class AddInterfaceForm(FlaskForm):
         managed_pairs = up_pairs.intersection(down_pairs)
         if not managed_pairs:
             return on_up_commands, on_down_commands, "", []
-        gateways = {pair[1] for pair in managed_pairs}
-        if len(gateways) != 1:
-            return on_up_commands, on_down_commands, "", []
         cleaned_on_up = [
             command for command in on_up_commands
             if cls._parse_managed_route_up(command) not in managed_pairs
@@ -686,26 +683,44 @@ class AddInterfaceForm(FlaskForm):
             command for command in on_down_commands
             if cls._parse_managed_route_down(command) not in managed_pairs
         ]
-        routes = sorted(
-            {pair[0] for pair in managed_pairs},
-            key=lambda item: (int(ipaddress.IPv4Network(item).network_address), ipaddress.IPv4Network(item).prefixlen),
+        # The most used gateway becomes the form's default; routes through any
+        # other gateway are shown as "<subnet> via <gateway>".
+        counts: Dict[str, int] = {}
+        for _route, gateway in managed_pairs:
+            counts[gateway] = counts.get(gateway, 0) + 1
+        default_gateway = sorted(counts, key=lambda item: (-counts[item], int(ipaddress.IPv4Address(item))))[0]
+        ordered = sorted(
+            managed_pairs,
+            key=lambda pair: (int(ipaddress.IPv4Network(pair[0]).network_address), ipaddress.IPv4Network(pair[0]).prefixlen),
         )
-        return cleaned_on_up, cleaned_on_down, next(iter(gateways)), routes
+        lines = [route if gateway == default_gateway else f"{route} via {gateway}" for route, gateway in ordered]
+        return cleaned_on_up, cleaned_on_down, default_gateway, lines
 
-    @staticmethod
-    def _parse_local_routes_field(value: str) -> List[str]:
-        routes: List[str] = []
+    LOCAL_ROUTE_ENTRY_RE = re.compile(r"^(?P<network>\S+)(?:\s+via\s+(?P<gateway>\S+))?$", re.IGNORECASE)
+
+    @classmethod
+    def _parse_local_routes_field(cls, value: str) -> List[Tuple[str, str]]:
+        """Read "<subnet>" or "<subnet> via <gateway>" entries, one per line or comma separated.
+
+        Returns (subnet, gateway) pairs; the gateway is "" when the entry uses the
+        form's default gateway. Raises ValueError for anything else.
+        """
+        entries: List[Tuple[str, str]] = []
         seen = set()
         for chunk in re.split(r"[,\r\n]+", str(value or "")):
-            candidate = str(chunk or "").strip()
+            candidate = " ".join(str(chunk or "").split())
             if not candidate:
                 continue
-            route = str(ipaddress.IPv4Network(candidate, strict=False))
+            match = cls.LOCAL_ROUTE_ENTRY_RE.match(candidate)
+            if not match:
+                raise ValueError(candidate)
+            route = str(ipaddress.IPv4Network(match.group("network"), strict=False))
+            gateway = str(ipaddress.IPv4Address(match.group("gateway"))) if match.group("gateway") else ""
             if route in seen:
                 continue
             seen.add(route)
-            routes.append(route)
-        return routes
+            entries.append((route, gateway))
+        return entries
 
     @staticmethod
     def _default_nat_commands(name: str, gateway_iface: str) -> Tuple[List[str], List[str]]:
@@ -722,40 +737,49 @@ class AddInterfaceForm(FlaskForm):
             return True
 
         try:
-            routes = self._parse_local_routes_field(self.local_routes.data)
+            entries = self._parse_local_routes_field(self.local_routes.data)
         except ValueError:
             self.local_routes.errors.append(
-                "must be a comma/newline-separated list of IPv4 CIDR blocks (example: 192.168.10.0/24)."
+                "must list IPv4 subnets, one per line, each optionally followed by its own gateway "
+                "(example: 192.168.10.0/24 or 192.168.10.0/24 via 10.10.10.254)."
             )
             return False
-        if not routes:
+        if not entries:
             self.local_routes.errors.append("add at least one route subnet when local route management is enabled.")
             return False
 
+        gateway = ""
         gateway_raw = str(self.local_route_gateway.data or "").strip()
-        if not gateway_raw:
-            self.local_route_gateway.errors.append("is required when local route management is enabled.")
-            return False
-        try:
-            gateway = str(ipaddress.IPv4Address(gateway_raw))
-        except ValueError:
-            self.local_route_gateway.errors.append("must be a valid IPv4 address.")
+        if gateway_raw:
+            try:
+                gateway = str(ipaddress.IPv4Address(gateway_raw))
+            except ValueError:
+                self.local_route_gateway.errors.append("must be a valid IPv4 address.")
+                return False
+        elif any(not entry_gateway for _route, entry_gateway in entries):
+            self.local_route_gateway.errors.append(
+                "is required unless every subnet names its own gateway with \"via\"."
+            )
             return False
 
+        routes = [(route, entry_gateway or gateway) for route, entry_gateway in entries]
         try:
             system_interfaces = get_system_interfaces()
         except Exception:
             system_interfaces = {}
         if system_interfaces:
-            for route in routes:
-                problem = check_local_route(route, gateway, system_interfaces)
+            for route, route_gateway in routes:
+                problem = check_local_route(route, route_gateway, system_interfaces)
                 if problem:
                     self.local_routes.errors.append(problem)
                     return False
 
         self._normalized_local_routes = routes
         self._normalized_local_route_gateway = gateway
-        self.local_routes.data = list_to_str(routes, separator="\n")
+        self.local_routes.data = list_to_str(
+            [route if route_gateway == gateway else f"{route} via {route_gateway}" for route, route_gateway in routes],
+            separator="\n",
+        )
         self.local_route_gateway.data = gateway
         return True
 
@@ -770,10 +794,11 @@ class AddInterfaceForm(FlaskForm):
         if self.local_routes_enabled.data:
             routes = list(getattr(self, "_normalized_local_routes", []))
             if not routes:
-                routes = self._parse_local_routes_field(self.local_routes.data)
-            gateway = str(getattr(self, "_normalized_local_route_gateway", "") or self.local_route_gateway.data).strip()
+                default_gateway = str(self.local_route_gateway.data or "").strip()
+                routes = [(route, gateway or default_gateway)
+                          for route, gateway in self._parse_local_routes_field(self.local_routes.data)]
             ip_bin = which("ip") or "ip"
-            for route in routes:
+            for route, gateway in routes:
                 on_up_commands.append(f"{ip_bin} route replace {route} via {gateway}")
                 on_down_commands.append(f"{ip_bin} route del {route} via {gateway} || true")
         return on_up_commands, on_down_commands

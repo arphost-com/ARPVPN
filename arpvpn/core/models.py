@@ -132,28 +132,159 @@ class Interface(YamlAble):
         ]
         return on_up, on_down
 
-    def _managed_hook_commands(self) -> tuple[List[str], List[str]]:
+    # ------------------------------------------------------------------
+    # Hooks ARPVPN writes into the interface file
+    # ------------------------------------------------------------------
+    # The interface's own NAT rule only covers its gateway interface, the one
+    # with the default route. On a server with a second, private NIC, traffic
+    # from VPN clients to that LAN, or to subnets routed through it, left with
+    # the client's VPN address, and nothing on the LAN knew the way back.
+    IPTABLES_INSERT_RE = re.compile(r"^(?P<bin>\S*iptables\S*)(?P<table>(?:\s+-t\s+\S+)?)\s+-I\s+(?P<rule>[A-Z][A-Za-z0-9_-]*\s+-.*)$")
+    IPTABLES_DELETE_RE = re.compile(r"^(?P<bin>\S*iptables\S*)(?P<table>(?:\s+-t\s+\S+)?)\s+-D\s+(?P<rule>[A-Z][A-Za-z0-9_-]*\s+-.*)$")
+    MANAGED_ROUTE_RE = re.compile(
+        r"^(?P<head>\S*ip\s+route\s+(?:replace|del)\s+\S+\s+via\s+(?P<gateway>\d{1,3}(?:\.\d{1,3}){3}))(?P<tail>\s*\|\|\s*true)?$"
+    )
+    PRIVATE_NAT_SKIP_PREFIXES = ("lo", "docker", "br-", "veth", "virbr", "wg", "tun", "tap", "tailscale", "zt")
+
+    @classmethod
+    def private_lan_interfaces(cls, system_interfaces: Mapping[str, Any], exclude: List[str]) -> List[str]:
+        """Physical-looking interfaces of this server that sit on a private IPv4 network."""
+        skip = set(exclude)
+        found = []
+        for name, iface in (system_interfaces or {}).items():
+            if name in skip or name.startswith(cls.PRIVATE_NAT_SKIP_PREFIXES):
+                continue
+            if str(iface.get("operstate", "UP")).upper() == "DOWN":
+                continue
+            for addr in iface.get("addr_info", []) or []:
+                if addr.get("family") != "inet":
+                    continue
+                try:
+                    local = ipaddress.IPv4Address(addr.get("local"))
+                except ValueError:
+                    continue
+                if local.is_private and not local.is_loopback and not local.is_link_local:
+                    found.append(name)
+                    break
+        return sorted(found)
+
+    @staticmethod
+    def _system_interfaces() -> Dict[str, Any]:
+        try:
+            from arpvpn.common.utils.network import get_system_interfaces
+            return get_system_interfaces()
+        except Exception:
+            return {}
+
+    def _lan_nat_commands(self, system_interfaces: Mapping[str, Any]) -> tuple[List[str], List[str]]:
+        from arpvpn.core.config.wireguard import config
+        on_up, on_down = [], []
+        for lan in self.private_lan_interfaces(system_interfaces, exclude=[self.name, self.gw_iface, *self.known_names()]):
+            on_up.append(f"{config.iptables_bin} -t nat -I POSTROUTING -o {lan} -j MASQUERADE")
+            on_down.append(f"{config.iptables_bin} -t nat -D POSTROUTING -o {lan} -j MASQUERADE")
+        return on_up, on_down
+
+    @staticmethod
+    def known_names() -> List[str]:
+        try:
+            return [iface.name for iface in interfaces.values()]
+        except Exception:
+            return []
+
+    def _managed_hook_commands(self, system_interfaces: Mapping[str, Any] = None) -> tuple[List[str], List[str]]:
         from arpvpn.core.config.wireguard import config
         on_up, on_down = self.managed_mss_clamp_commands(self.name, config.iptables_bin)
+        if system_interfaces is None:
+            system_interfaces = self._system_interfaces()
+        lan_up, lan_down = self._lan_nat_commands(system_interfaces)
+        on_up, on_down = on_up + lan_up, on_down + lan_down
         extra_on_up = [command for command in on_up if command not in self.on_up]
         extra_on_down = [command for command in on_down if command not in self.on_down]
         return extra_on_up, extra_on_down
 
+    @classmethod
+    def _gateway_device(cls, gateway: str, system_interfaces: Mapping[str, Any]) -> str:
+        try:
+            gateway_ip = ipaddress.IPv4Address(gateway)
+        except ValueError:
+            return ""
+        for name, iface in (system_interfaces or {}).items():
+            if name == "lo":
+                continue
+            for addr in iface.get("addr_info", []) or []:
+                if addr.get("family") != "inet":
+                    continue
+                try:
+                    network = ipaddress.IPv4Interface(f"{addr.get('local')}/{addr.get('prefixlen')}").network
+                except ValueError:
+                    continue
+                if gateway_ip in network:
+                    return name
+        return ""
+
+    def _names_this_interface(self, rule: str) -> bool:
+        return re.search(rf"\s-[io]\s+{re.escape(self.name)}(\s|$)", rule) is not None
+
+    def harden_up_command(self, command: str, system_interfaces: Mapping[str, Any]) -> str:
+        """Make a start command safe to run again after a start that failed half way.
+
+        wg-quick removes the interface when a PostUp command fails, but it never
+        runs PostDown, so firewall rules added before the failure stayed and
+        every retry added another copy. A rule that names this interface belongs
+        to it alone, so it is only inserted when it is not there yet. A rule
+        without the name, like NAT on the gateway interface, may be shared with
+        another VPN interface and keeps one copy per interface.
+        """
+        text = str(command or "").strip()
+        match = self.IPTABLES_INSERT_RE.match(text)
+        if match:
+            if not self._names_this_interface(match.group("rule")):
+                return text
+            base = f"{match.group('bin')}{match.group('table')}"
+            return f"{base} -C {match.group('rule')} 2>/dev/null || {text}"
+        return self._pin_route_device(text, system_interfaces)
+
+    def harden_down_command(self, command: str, system_interfaces: Mapping[str, Any]) -> str:
+        """On stop, remove every copy of a firewall rule that names this interface."""
+        text = str(command or "").strip()
+        match = self.IPTABLES_DELETE_RE.match(text)
+        if match:
+            if not self._names_this_interface(match.group("rule")):
+                return text
+            return f"while {text} 2>/dev/null; do :; done"
+        return self._pin_route_device(text, system_interfaces)
+
+    @classmethod
+    def _pin_route_device(cls, text: str, system_interfaces: Mapping[str, Any]) -> str:
+        # Naming the device and "onlink" lets a managed route go in even when the
+        # server's own connected route for the gateway's network is missing.
+        match = cls.MANAGED_ROUTE_RE.match(text)
+        if not match:
+            return text
+        device = cls._gateway_device(match.group("gateway"), system_interfaces)
+        if not device:
+            return text
+        if " route replace " in f" {match.group('head')} ":
+            return f"{match.group('head')} dev {device} onlink{match.group('tail') or ''}"
+        return f"{match.group('head')} dev {device}{match.group('tail') or ''}"
+
     def generate_conf(self) -> str:
         """Generate the wireguard configuration for this interface."""
+        system_interfaces = self._system_interfaces()
         iface = ("[Interface]\n"
                  f"PrivateKey = {self.private_key}\n"
                  f"Address = {self.ipv4_address}\n"
                  f"ListenPort = {self.listen_port}\n")
-        for cmd in self.on_up:
-            iface += f"PostUp = {cmd}\n"
-        for cmd in self.on_down:
-            iface += f"PostDown = {cmd}\n"
-        managed_on_up, managed_on_down = self._managed_hook_commands()
-        for cmd in managed_on_up:
-            iface += f"PostUp = {cmd}\n"
-        for cmd in managed_on_down:
-            iface += f"PostDown = {cmd}\n"
+        managed_on_up, managed_on_down = self._managed_hook_commands(system_interfaces)
+        # Routes go first. They are the commands that can be refused, and a
+        # start that stops there has not added any firewall rule yet.
+        up_commands = list(self.on_up) + managed_on_up
+        up_commands = ([cmd for cmd in up_commands if self.MANAGED_ROUTE_RE.match(str(cmd).strip())]
+                       + [cmd for cmd in up_commands if not self.MANAGED_ROUTE_RE.match(str(cmd).strip())])
+        for cmd in up_commands:
+            iface += f"PostUp = {self.harden_up_command(cmd, system_interfaces)}\n"
+        for cmd in list(self.on_down) + managed_on_down:
+            iface += f"PostDown = {self.harden_down_command(cmd, system_interfaces)}\n"
 
         peers = ""
         for peer in self.peers.values():
