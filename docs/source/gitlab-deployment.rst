@@ -45,11 +45,13 @@ Pipeline flow
    the host.
 7. ``smoke:docker02`` requires Docker health ``healthy``, verifies the exact
    running digest and release version, checks a loopback HTTP/HTTPS endpoint, and
-   rejects app-critical files owned by ``gitlab-runner``. Once the smoke test
-   passes it purges unused images and build cache on docker02 and logs disk usage
+   rejects app-critical files owned by ``gitlab-runner``. It then starts the same
+   image once more with empty data, as a first install does, and checks that it
+   serves HTTPS with a self-signed certificate and redirects plain HTTP there,
+   before removing that container. Once the smoke test passes it purges unused images and build cache on docker02 and logs disk usage
    before and after. Volumes and stopped containers are never pruned.
 8. ``publish:validated-image`` runs only after development smoke succeeds. It
-   publishes the immutable digest as ``3.2.5`` and ``stable`` and refuses to
+   publishes the immutable digest as ``3.2.6`` and ``stable`` and refuses to
    overwrite an existing version tag with another digest.
 9. ``publish:github`` becomes available after the docker02 smoke test and image
    promotion succeed. It pushes ``main`` and the ``vX.Y.Z`` release tag, uses an

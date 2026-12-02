@@ -208,6 +208,14 @@ from arpvpn.core.managers.tls import tls_manager  # noqa: E402
 if tls_manager._uwsgi_module() is not None:
     tls_manager.enable_listener_nodelay()
 _uwsgi_reload_reason = tls_manager.migrate_uwsgi_config()
+# A fresh install serves HTTPS from the start, so the first admin password is
+# never sent over plain HTTP. Skipped while the two step listener switch runs.
+if tls_manager._uwsgi_module() is not None and _uwsgi_reload_reason in (None, "applying web listener settings"):
+    _uwsgi_reload_reason = tls_manager.enable_first_run_https(
+        web_config,
+        has_users=len(users) > 0,
+        setup_done=global_properties.setup_file_exists(),
+    ) or _uwsgi_reload_reason
 if _uwsgi_reload_reason:
     # The second step of the switch runs right after the first, so it may not
     # wait for the loop guard. It cannot repeat because the pending file is gone.

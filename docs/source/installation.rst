@@ -176,6 +176,12 @@ Common settings:
 * ``DATA_FOLDER`` is the host path mounted at ``/data``.
 * ``ARPVPN_CONTAINER_NAME`` should be unique per stack when running more than one ARPVPN on a host.
 * ``ARPVPN_SECURE_COOKIES`` is ``0`` to allow both HTTP and HTTPS logins, ``1`` for HTTPS only.
+* ``ARPVPN_FIRST_RUN_HTTPS`` is ``1`` by default. A fresh install with no accounts then
+  creates a self-signed certificate for the server's address on its first start, serves
+  HTTPS on ``ARPVPN_HTTPS_PORT`` and redirects ``ARPVPN_HTTP_PORT`` there, so the signup
+  page and the first login are never sent over plain HTTP. Your browser warns about the
+  self-signed certificate once. Set it to ``0`` when a reverse proxy terminates TLS in
+  front of ARPVPN. It has no effect on an install that already has accounts.
   With ``1`` you cannot log in over plain HTTP.
 * ``ARPVPN_UID`` / ``ARPVPN_GID`` set the UID and GID of the container's ``arpvpn`` user at
   build time. Change them only if ``DATA_FOLDER`` must be owned by a different user, and

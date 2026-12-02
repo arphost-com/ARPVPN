@@ -168,7 +168,8 @@ class Interface(YamlAble):
         """Store the current wireguard configuration for this interface in the file system."""
         debug(f"Saving configuration of interface {self.name} to {self.conf_file}...")
         try_makedir(os.path.dirname(self.conf_file))
-        write_lines(self.generate_conf(), self.conf_file)
+        # The file holds the interface private key; wg-quick reads it as root.
+        write_lines(self.generate_conf(), self.conf_file, mode=0o600)
         debug("Configuration saved!")
 
     @property

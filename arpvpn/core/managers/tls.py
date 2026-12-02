@@ -1,5 +1,7 @@
+import ipaddress
 import os
 import signal
+import socket
 import time
 from logging import info, warning
 from subprocess import PIPE, run  # nosec B404 - local certificate issuance requires subprocess
@@ -345,6 +347,14 @@ class TLSManager:
             os.path.join(certs_dir, cls.SELFSIGNED_KEY_FILENAME),
         )
 
+    @staticmethod
+    def _subject_alt_name(server_name: str) -> str:
+        """Browsers only match an IP address against an IP entry, never a DNS one."""
+        try:
+            return f"IP:{ipaddress.ip_address(server_name)}"
+        except ValueError:
+            return f"DNS:{server_name}"
+
     @classmethod
     def generate_self_signed(cls, server_name: str) -> tuple[str, str]:
         cert_file, key_file = cls._selfsigned_paths()
@@ -367,7 +377,7 @@ class TLSManager:
             "-subj",
             f"/CN={server_name}",
             "-addext",
-            f"subjectAltName=DNS:{server_name}",
+            f"subjectAltName={cls._subject_alt_name(server_name)}",
         ]
         try:
             result = run(cmd, shell=False, check=False, stdout=PIPE, stderr=PIPE, text=True)  # nosec B603 B607 - fixed argv, shell disabled
@@ -464,6 +474,64 @@ class TLSManager:
 
         cls._ensure_bind_http_and_https(uwsgi_settings, web_config, cert_file, key_file)
         cls._save_uwsgi(config_data)
+
+
+    # ------------------------------------------------------------------
+    # HTTPS from the first start
+    # ------------------------------------------------------------------
+    FIRST_RUN_HTTPS_ENV = "ARPVPN_FIRST_RUN_HTTPS"
+
+    @staticmethod
+    def _detect_server_address() -> str:
+        """The address this server reaches the internet from, without sending anything."""
+        try:
+            with socket.socket(socket.AF_INET, socket.SOCK_DGRAM) as sock:
+                sock.connect(("1.1.1.1", 80))
+                address = (sock.getsockname()[0] or "").strip()
+            if address and not ipaddress.IPv4Address(address).is_unspecified:
+                return address
+        except (OSError, ValueError):
+            pass
+        return "localhost"
+
+    @classmethod
+    def enable_first_run_https(cls, web_config, has_users: bool, setup_done: bool,
+                               server_name: str = "") -> Optional[str]:
+        """Serve HTTPS with a self-signed certificate before the first account exists.
+
+        Without this the signup page, where the first admin password is chosen,
+        and the first login only exist over plain HTTP. Only a fresh install is
+        touched: no users, setup not done, plain HTTP mode and no HTTPS listener
+        yet. Port 8085 then redirects to 8086. Returns a reload reason when the
+        listeners changed, otherwise None. Never raises, so startup is not affected.
+        """
+        if (os.environ.get(cls.FIRST_RUN_HTTPS_ENV, "1") or "").strip().lower() in ("0", "false", "no", "off"):
+            return None
+        if has_users or setup_done or web_config.tls_mode != WebConfig.TLS_MODE_HTTP:
+            return None
+        try:
+            data = cls._load_uwsgi()
+            if data["uwsgi"].get("https") or data["uwsgi"].get("https-socket"):
+                return None
+            name = (server_name or "").strip() or cls._detect_server_address()
+            web_config.tls_mode = WebConfig.TLS_MODE_SELF_SIGNED
+            web_config.tls_server_name = name
+            web_config.redirect_http_to_https = True
+            web_config.tls_cert_file = ""
+            web_config.tls_key_file = ""
+            cls.apply_web_tls_config(web_config, generate_self_signed=True)
+            from arpvpn.core.managers.config import config_manager
+            config_manager.save(apply=False)
+        except Exception as exc:  # pragma: no cover - logged, never fatal
+            warning(f"Unable to enable HTTPS for the first start, staying on HTTP: {exc}")
+            web_config.tls_mode = WebConfig.TLS_MODE_HTTP
+            web_config.redirect_http_to_https = False
+            web_config.tls_cert_file = ""
+            web_config.tls_key_file = ""
+            return None
+        info(f"Fresh install: serving HTTPS on port {web_config.https_port} with a self-signed "
+             f"certificate for {name}; HTTP on port {web_config.http_port} redirects there.")
+        return "enabling HTTPS for the first start"
 
 
 tls_manager = TLSManager()

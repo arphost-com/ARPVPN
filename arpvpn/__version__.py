@@ -1,2 +1,2 @@
-release = '3.2.5'
+release = '3.2.6'
 commit = 'local'

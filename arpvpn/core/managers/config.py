@@ -94,7 +94,11 @@ class ConfigManager:
             "traffic": traffic_config,
         }
         try_makedir(os.path.dirname(self.config_filepath))
-        with open(self.config_filepath, "w") as file:
+        # The configuration holds private keys and the session secret, so keep it
+        # readable by the application user only.
+        fd = os.open(self.config_filepath, os.O_WRONLY | os.O_CREAT | os.O_TRUNC, 0o600)
+        with os.fdopen(fd, "w") as file:
+            os.fchmod(fd, 0o600)
             yaml.safe_dump(config, file)
         info("Configuration saved!")
         if not apply:

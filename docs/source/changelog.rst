@@ -6,6 +6,43 @@ All notable changes to this project will be documented here.
 .. note::
     ARPVPN is adhered to `Semantic Versioning <https://semver.org/>`__.
 
+3.2.6
+-----
+
+* A first install with ``docker/up.sh`` no longer prints a ``pull access denied``
+  error for ``arpvpn:local`` before the build. The updater service uses the image
+  the ``arpvpn`` service builds and has no build section of its own, so Compose
+  looked for it on Docker Hub first. It was harmless, but it read like a failed
+  install. The updater service now has ``pull_policy: never``.
+* ``docker/up.sh`` passes the data folder it checked and created on to Compose.
+  With an env file that had no ``DATA_FOLDER`` line the script prepared
+  ``docker/data`` while Compose mounted ``/srv/arpvpn/data``.
+* Hardened the updater's state files. The updater runs as root with the Docker
+  socket and writes into a folder the web application's user owns. It set mode
+  and owner on those files by path after writing them, so a compromised web
+  application could have swapped in a symlink and had the mode and owner of the
+  link's target changed. Files are now created exclusively and the mode and
+  owner are set on the open file, and the update log is never opened through a
+  symlink.
+* WireGuard interface files and ``arpvpn.yaml`` are now written readable by the
+  application user only. They hold private keys and were created world readable,
+  which is what the ``wg0.conf is world accessible`` warning from ``wg-quick``
+  was about. Existing files are corrected the next time they are saved.
+* "Manage local server routes" now refuses a subnet the server is directly
+  connected to, and a gateway that is not on one of the server's own networks.
+  A route for the server's own LAN replaced the kernel's route for it, so the
+  interface started once and then failed every later start with ``Nexthop has
+  invalid gateway``, and stopping it removed the server's route to its LAN.
+* A fresh install now serves HTTPS from its first start. With no accounts yet and
+  plain HTTP configured, ARPVPN creates a self-signed certificate for the
+  server's address, adds the HTTPS listener on 8086 and redirects 8085 to it, so
+  the first admin password is never sent in clear text. Set
+  ``ARPVPN_FIRST_RUN_HTTPS=0`` behind a TLS reverse proxy. Installs that already
+  have accounts are not changed.
+* Self-signed certificates for an IP address now carry the address as an IP
+  subject alternative name. They used a DNS entry, which browsers never match
+  against an IP.
+
 3.2.5
 -----
 

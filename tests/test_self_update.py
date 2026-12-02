@@ -362,6 +362,59 @@ def test_state_files_are_world_readable_for_the_web_app(tmp_path):
     assert mode == 0o644
 
 
+def test_state_file_writes_refuse_a_planted_symlink(tmp_path, monkeypatch):
+    # The web application's user owns the state folder, so it can put a symlink
+    # where the updater (root, with the Docker socket) is about to write.
+    updater = make_updater(tmp_path, FakeDocker())
+    victim = tmp_path / "victim"
+    victim.write_text("keep")
+    os.chmod(victim, 0o600)
+    real_remove = os.remove
+
+    def remove_then_plant(path, *args, **kwargs):
+        try:
+            real_remove(path, *args, **kwargs)
+        except OSError:
+            pass
+        if str(path).endswith("heartbeat.json.tmp"):
+            os.symlink(victim, path)
+
+    monkeypatch.setattr(os, "remove", remove_then_plant)
+    with pytest.raises(OSError):
+        updater.heartbeat()
+    monkeypatch.undo()
+
+    assert victim.read_text() == "keep"
+    assert os.stat(victim).st_mode & 0o777 == 0o600
+    assert not (tmp_path / ".updater" / "heartbeat.json").exists()
+
+
+def test_update_log_does_not_follow_a_planted_symlink(tmp_path):
+    updater = make_updater(tmp_path, FakeDocker())
+    victim = tmp_path / "victim"
+    victim.write_text("keep")
+    os.chmod(victim, 0o600)
+    log_path = tmp_path / ".updater" / "update.log"
+    os.symlink(victim, log_path)
+
+    updater.log("hello")
+    queue(tmp_path, "not-a-tag")
+    updater.run_request(updater.take_request())
+
+    assert victim.read_text() == "keep"
+    assert os.stat(victim).st_mode & 0o777 == 0o600
+
+
+def test_update_log_is_created_readable_and_appended(tmp_path):
+    updater = make_updater(tmp_path, FakeDocker())
+    updater.log("first")
+    updater.log("second")
+    log_path = tmp_path / ".updater" / "update.log"
+    assert os.stat(log_path).st_mode & 0o777 == 0o644
+    lines = log_path.read_text().splitlines()
+    assert len(lines) == 2 and lines[0].endswith("first") and lines[1].endswith("second")
+
+
 def test_tarball_url_override_is_limited_to_https_and_file(monkeypatch):
     from arpvpn.updater.__main__ import tarball_url_from_env
     from arpvpn.updater.core import TARBALL_URL
