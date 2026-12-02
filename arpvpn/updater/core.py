@@ -222,6 +222,7 @@ class Updater:
             context_path = os.path.join(workdir, "context.tar")
             self.download_context(tag, context_path)
             self.set_status(step="building")
+            self.pull_base_images(context_path)
             self.build(context_path, image)
         self.set_status(step="replacing")
         self.replace_container(image)
@@ -286,6 +287,46 @@ class Updater:
             if step:
                 steps.append(step)
         return steps
+
+    @staticmethod
+    def base_images(dockerfile_text: str) -> List[str]:
+        """Image references the Dockerfile builds FROM, leaving out its own stages and scratch."""
+        images: List[str] = []
+        stages = set()
+        for raw_line in dockerfile_text.splitlines():
+            parts = raw_line.strip().split()
+            if len(parts) < 2 or parts[0].upper() != "FROM":
+                continue
+            args = [part for part in parts[1:] if not part.startswith("--")]
+            if not args:
+                continue
+            reference = args[0]
+            if len(args) >= 3 and args[1].upper() == "AS":
+                stages.add(args[2].lower())
+            # A reference built from an ARG is resolved by the build itself.
+            if reference.lower() in stages or reference.lower() == "scratch" or "$" in reference:
+                continue
+            if reference not in images:
+                images.append(reference)
+        return images
+
+    def pull_base_images(self, context_path: str):
+        """Download the base images before the build so BuildKit never has to look them up itself."""
+        try:
+            with tarfile.open(context_path, mode="r") as context:
+                member = context.extractfile(DOCKERFILE)
+                dockerfile_text = member.read().decode("utf-8", errors="replace") if member else ""
+        except (tarfile.TarError, KeyError, OSError) as exc:
+            raise UpdateFailed(f"Unable to read {DOCKERFILE} from the release: {exc}") from exc
+        for reference in self.base_images(dockerfile_text):
+            self.log(f"Downloading base image {reference}.")
+            try:
+                for message in self.docker.pull_image(reference):
+                    if message.get("error"):
+                        detail = (message.get("errorDetail") or {}).get("message") or message["error"]
+                        raise UpdateFailed(f"Downloading base image {reference} failed: {str(detail).strip()}")
+            except DockerError as exc:
+                raise UpdateFailed(f"Downloading base image {reference} failed: {exc}") from exc
 
     def build(self, context_path: str, image: str):
         self.log(f"Building image {image}. This takes several minutes.")

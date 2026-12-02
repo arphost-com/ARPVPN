@@ -6,6 +6,19 @@ All notable changes to this project will be documented here.
 .. note::
     ARPVPN is adhered to `Semantic Versioning <https://semver.org/>`__.
 
+3.2.7
+-----
+
+* Fixed in-app updates failing right away with ``failed to resolve source
+  metadata for docker.io/library/python:3.14-slim-trixie: no active sessions``.
+  The updater asked Docker's builder to look the base image up in the registry
+  itself, which on some Docker engines needs a client session the updater never
+  opens. It now downloads the base images named in the release's Dockerfile
+  first, the same way ``docker pull`` does, and then builds from those. The
+  updater that runs an update is the installed version's, so an install on 3.2.6
+  or older that hits this error has to be updated by hand once, with ``git pull``
+  and ``docker/up.sh`` in its checkout.
+
 3.2.6
 -----
 
