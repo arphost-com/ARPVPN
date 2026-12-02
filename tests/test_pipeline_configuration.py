@@ -74,7 +74,7 @@ def test_release_metadata_validator_passes_for_repository_state():
     )
 
     assert completed.returncode == 0, completed.stderr
-    assert "3.2.5" in completed.stdout
+    assert "3.2.6" in completed.stdout
 
 
 def _config_load_calls(path: Path):
@@ -203,3 +203,19 @@ def test_trivy_jobs_share_a_resource_group():
     pipeline = yaml.safe_load((ROOT / ".gitlab-ci.yml").read_text(encoding="utf-8"))
     assert pipeline["security:trivy-repository"]["resource_group"] == "trivy-docker02"
     assert pipeline["security:image"]["resource_group"] == "trivy-docker02"
+
+
+def test_compose_never_pulls_the_updater_image():
+    # The updater shares the image the arpvpn service builds. Without this a
+    # first install prints a registry pull error before the build starts.
+    compose = yaml.safe_load((ROOT / "docker/docker-compose.yaml").read_text(encoding="utf-8"))
+    services = compose["services"]
+    assert "build" in services["arpvpn"]
+    assert "build" not in services["arpvpn-updater"]
+    assert services["arpvpn-updater"]["image"] == services["arpvpn"]["image"]
+    assert services["arpvpn-updater"]["pull_policy"] == "never"
+
+
+def test_up_script_passes_the_checked_data_folder_to_compose():
+    source = (ROOT / "docker/up.sh").read_text(encoding="utf-8")
+    assert source.index('export DATA_FOLDER="$data_folder"') < source.index("exec docker compose")

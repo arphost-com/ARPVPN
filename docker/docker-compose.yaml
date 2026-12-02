@@ -105,6 +105,10 @@ services:
   # Pipeline deployments start it only when ARPVPN_START_UPDATER=1 (production).
   arpvpn-updater:
     image: "${ARPVPN_IMAGE:-arpvpn:local}"
+    # Same image as the arpvpn service, which builds it. Never look for it in a
+    # registry: on a first install it does not exist yet and Compose would print
+    # a pull error before the build. Pipeline deployments pull the image themselves.
+    pull_policy: never
     container_name: "${ARPVPN_CONTAINER_NAME:-arpvpn}-updater"
     user: "0:0"
     working_dir: /var/www/arpvpn

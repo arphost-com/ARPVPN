@@ -6,6 +6,25 @@ All notable changes to this project will be documented here.
 .. note::
     ARPVPN is adhered to `Semantic Versioning <https://semver.org/>`__.
 
+3.2.6
+-----
+
+* A first install with ``docker/up.sh`` no longer prints a ``pull access denied``
+  error for ``arpvpn:local`` before the build. The updater service uses the image
+  the ``arpvpn`` service builds and has no build section of its own, so Compose
+  looked for it on Docker Hub first. It was harmless, but it read like a failed
+  install. The updater service now has ``pull_policy: never``.
+* ``docker/up.sh`` passes the data folder it checked and created on to Compose.
+  With an env file that had no ``DATA_FOLDER`` line the script prepared
+  ``docker/data`` while Compose mounted ``/srv/arpvpn/data``.
+* Hardened the updater's state files. The updater runs as root with the Docker
+  socket and writes into a folder the web application's user owns. It set mode
+  and owner on those files by path after writing them, so a compromised web
+  application could have swapped in a symlink and had the mode and owner of the
+  link's target changed. Files are now created exclusively and the mode and
+  owner are set on the open file, and the update log is never opened through a
+  symlink.
+
 3.2.5
 -----
 

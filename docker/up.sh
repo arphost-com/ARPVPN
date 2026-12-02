@@ -40,6 +40,10 @@ if [ ! -w "$data_folder" ]; then
   exit 1
 fi
 
+# Hand Compose the folder that was just checked. Without this an env file with
+# no DATA_FOLDER line would make Compose mount its own default instead.
+export DATA_FOLDER="$data_folder"
+
 if [ "$#" -eq 0 ]; then
   set -- up -d --build --force-recreate arpvpn arpvpn-updater
 fi
