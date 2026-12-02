@@ -254,10 +254,9 @@ only runs on a protected default branch with masked/protected CI variables.
 Pipeline order:
 - Repository/Compose validation, Python tests, OpenAPI checks, and generated artifact checks run on docker02.
 - Semgrep, Trivy, Gitleaks, TruffleHog, Dependency-Check, and Bandit block unsafe builds.
-- An immutable commit image is published and scanned before docker02 deployment.
-- docker02 deploy and smoke jobs require a healthy container, the expected image digest, and safe service-user ownership.
-- The tested digest is promoted to the release and ``stable`` tags only after docker02 passes.
-- Docker03 production deployment and rollback are manual and use the same validated registry image.
+- The image is built and scanned on docker02 and checked by image ID before docker02 deployment. No container registry is used; only public base images are downloaded.
+- docker02 deploy and smoke jobs require a healthy container, the expected image, and safe service-user ownership.
+- Docker03 production updates itself from GitHub releases through Settings > Updates. The manual rollback job rebuilds an older commit on docker03.
 - GitHub synchronization is a separate final manual job after successful production deployment; GitLab remains authoritative.
 
 Keep the GitHub publication token, deploy paths, host-specific ports, and

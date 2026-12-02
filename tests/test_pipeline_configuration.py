@@ -22,7 +22,7 @@ def test_pipeline_has_required_gates_and_manual_final_jobs():
     assert pipeline["rollback:production"]["tags"] == ["docker03"]
     assert pipeline["rollback:production"]["extends"] == ".manual_protected_main_job"
     assert pipeline["publish:github"]["extends"] == ".manual_protected_main_job"
-    assert pipeline["publish:github"]["needs"] == ["smoke:docker02", "publish:validated-image"]
+    assert pipeline["publish:github"]["needs"] == ["smoke:docker02"]
 
     security_jobs = {
         "security:semgrep",
@@ -145,15 +145,45 @@ def test_update_env_preserves_comments_and_replaces_duplicate_keys(tmp_path):
     )
 
 
-def test_local_rollback_image_requires_verified_identity():
+def test_deploy_uses_the_image_built_on_the_host_by_id():
     deploy_source = (ROOT / "scripts" / "ci" / "deploy_local.sh").read_text(encoding="utf-8")
 
-    assert 'observed_image_id" != "$expected_image_id' in deploy_source
+    assert 'observed_image_id" != "$ARPVPN_EXPECTED_IMAGE_ID' in deploy_source
+    assert "^arpvpn-ci:" in deploy_source
+    assert "--no-build --pull never" in deploy_source
 
 
-def test_production_rollback_requires_an_explicit_registry_image():
-    script = "\n".join(load_pipeline()["rollback:production"]["script"])
-    assert 'test -n "$PROD_ROLLBACK_IMAGE"' in script
+def test_no_job_or_script_uses_a_container_registry():
+    sources = {".gitlab-ci.yml": (ROOT / ".gitlab-ci.yml").read_text(encoding="utf-8")}
+    for path in sorted((ROOT / "scripts" / "ci").iterdir()):
+        sources[str(path.relative_to(ROOT))] = path.read_text(encoding="utf-8")
+    for name, source in sources.items():
+        for needle in ("CI_REGISTRY", "docker push", "docker login", "docker pull", "10.10.10.96:5050"):
+            assert needle not in source, f"{needle} in {name}"
+    pipeline = load_pipeline()
+    assert "publish:validated-image" not in pipeline
+    assert "promote" not in pipeline["stages"]
+    assert not (ROOT / "scripts" / "ci" / "promote_image.sh").exists()
+    assert pipeline["variables"]["ARPVPN_COMMIT_IMAGE"] == "arpvpn-ci:p$CI_PIPELINE_ID"
+
+
+def test_only_the_main_pipeline_keeps_its_image_on_docker02():
+    after = "\n".join(load_pipeline()["security:image"]["after_script"])
+    assert '"${CI_COMMIT_BRANCH:-}" != "$CI_DEFAULT_BRANCH"' in after
+    assert '"$CI_JOB_STATUS" != "success"' in after
+    assert 'docker image rm "$ARPVPN_COMMIT_IMAGE"' in after
+
+
+def test_production_rollback_rebuilds_its_own_commit():
+    pipeline = load_pipeline()
+    assert pipeline["rollback:production"]["script"] == ["./scripts/ci/rollback_production.sh"]
+    source = (ROOT / "scripts" / "ci" / "rollback_production.sh").read_text(encoding="utf-8")
+    assert 'git -C "$CI_PROJECT_DIR" archive --format=tar HEAD' in source
+    assert "build --pull arpvpn" in source
+    assert "up -d --no-build --pull never --force-recreate arpvpn arpvpn-updater" in source
+    assert "smoke_local.sh" in source
+    # Production's checkout is never written to.
+    assert "install " not in source and "update_env" not in source
 
 
 def test_github_publication_uses_forced_askpass_without_embedding_a_secret():
@@ -181,7 +211,7 @@ def test_pipeline_lints_python_and_prunes_old_images():
     assert pipeline["smoke:docker02"]["script"][-1] == "./scripts/ci/prune_images.sh"
     assert "prune_images" not in "\n".join(pipeline["rollback:production"]["script"])
     prune_source = (ROOT / "scripts/ci/prune_images.sh").read_text(encoding="utf-8")
-    assert "docker image prune -a -f" in prune_source
+    assert 'docker image prune -a -f --filter "until=2h"' in prune_source
     assert "docker builder prune -a -f" in prune_source
     assert "volume" not in prune_source.replace("Volumes and stopped", "")
     assert "docker system prune" not in prune_source
@@ -190,7 +220,6 @@ def test_pipeline_lints_python_and_prunes_old_images():
 
 def test_production_job_starts_the_updater_and_smoke_prints_logs():
     pipeline = yaml.safe_load((ROOT / ".gitlab-ci.yml").read_text(encoding="utf-8"))
-    assert pipeline["rollback:production"]["variables"]["ARPVPN_START_UPDATER"] == "1"
     assert "ARPVPN_START_UPDATER" not in pipeline["deploy:docker02"]["variables"]
     deploy_source = (ROOT / "scripts/ci/deploy_local.sh").read_text(encoding="utf-8")
     assert '"${services[@]}"' in deploy_source

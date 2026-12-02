@@ -18,6 +18,11 @@ All notable changes to this project will be documented here.
   updater that runs an update is the installed version's, so an install on 3.2.6
   or older that hits this error has to be updated by hand once, with ``git pull``
   and ``docker/up.sh`` in its checkout.
+* The GitLab pipeline no longer uses a container registry. It builds the image
+  on the validation host, checks it by image ID through the scan, deploy and
+  smoke steps, and removes images from branch and merge request pipelines when
+  they are done. The image promotion step is gone, and the manual production
+  rollback rebuilds the chosen commit on the production host.
 
 3.2.6
 -----
