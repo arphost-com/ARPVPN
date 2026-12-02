@@ -239,6 +239,7 @@ security:image:
       test "$healthcheck" != "null"
       observed_version="$(docker run --rm --entrypoint /bin/bash "$ARPVPN_DEPLOY_IMAGE" -lc 'cd /var/www/arpvpn && PYTHONPATH=/var/www/arpvpn /var/www/arpvpn/venv/bin/python -c "from arpvpn.__version__ import release; print(release)"' | tail -n1)"
       test "$observed_version" = "$ARPVPN_RELEASE_VERSION"
+      ./scripts/ci/smoke_two_nic.sh
       trivy image --scanners vuln,secret,misconfig --ignore-unfixed --severity HIGH,CRITICAL --format json --output trivy-image-report.json --exit-code 1 "$ARPVPN_DEPLOY_IMAGE"
   # Only the protected main pipeline deploys its image to docker02. Every other
   # pipeline, and a main pipeline whose image failed the scan, removes it here

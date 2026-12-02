@@ -261,3 +261,12 @@ def test_docker02_smoke_checks_a_fresh_install_before_pruning():
     assert '-p "127.0.0.1:${http_port}:8085"' in source
     assert "--network host" not in source
 
+
+def test_every_pipeline_runs_the_two_nic_routing_check_on_the_built_image():
+    script = "\n".join(load_pipeline()["security:image"]["script"])
+    assert script.index("./scripts/ci/smoke_two_nic.sh") < script.index("trivy image")
+    source = (ROOT / "scripts/ci/smoke_two_nic.sh").read_text(encoding="utf-8")
+    # Its own network namespace: never the host's routes or firewall.
+    assert "--network host" not in source and "--privileged" not in source
+    assert "docker run --rm -i --cap-add NET_ADMIN" in source
+

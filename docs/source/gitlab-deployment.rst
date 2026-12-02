@@ -40,7 +40,11 @@ Pipeline flow
    public base images named in the Dockerfile.
 5. ``security:image`` checks that the tag still has the recorded image ID, then
    blocks root/no-user images, missing health checks, embedded version
-   mismatches, and high/critical Trivy image findings. Every pipeline except a
+   mismatches, and high/critical Trivy image findings. It also runs the start
+   and stop commands ARPVPN writes for an interface inside a throwaway container
+   with a public and a private network interface, and checks the LAN NAT, a route
+   through the LAN gateway, and that firewall rules neither pile up nor stay
+   behind. Every pipeline except a
    passing protected ``main`` pipeline removes its image afterwards, so branch and
    merge request images do not stay on docker02.
 6. ``deploy:docker02`` runs automatically on protected ``main``. It validates
