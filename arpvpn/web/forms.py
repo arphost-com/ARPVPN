@@ -15,7 +15,7 @@ from wtforms.validators import DataRequired, InputRequired
 from arpvpn.common.models.user import User
 from arpvpn.common.models.tenant import Tenant
 from arpvpn.common.utils.encryption import CryptoUtils
-from arpvpn.common.utils.network import get_system_interfaces, get_default_gateway
+from arpvpn.common.utils.network import check_local_route, get_system_interfaces, get_default_gateway
 from arpvpn.common.utils.strings import list_to_str
 from arpvpn.core.config.logger import config as logger_config
 from arpvpn.core.config.traffic import config as traffic_config
@@ -741,6 +741,17 @@ class AddInterfaceForm(FlaskForm):
         except ValueError:
             self.local_route_gateway.errors.append("must be a valid IPv4 address.")
             return False
+
+        try:
+            system_interfaces = get_system_interfaces()
+        except Exception:
+            system_interfaces = {}
+        if system_interfaces:
+            for route in routes:
+                problem = check_local_route(route, gateway, system_interfaces)
+                if problem:
+                    self.local_routes.errors.append(problem)
+                    return False
 
         self._normalized_local_routes = routes
         self._normalized_local_route_gateway = gateway

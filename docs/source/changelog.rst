@@ -28,6 +28,11 @@ All notable changes to this project will be documented here.
   application user only. They hold private keys and were created world readable,
   which is what the ``wg0.conf is world accessible`` warning from ``wg-quick``
   was about. Existing files are corrected the next time they are saved.
+* "Manage local server routes" now refuses a subnet the server is directly
+  connected to, and a gateway that is not on one of the server's own networks.
+  A route for the server's own LAN replaced the kernel's route for it, so the
+  interface started once and then failed every later start with ``Nexthop has
+  invalid gateway``, and stopping it removed the server's route to its LAN.
 
 3.2.5
 -----
