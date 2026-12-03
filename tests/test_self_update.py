@@ -166,12 +166,12 @@ def test_check_failure_is_reported_not_raised(tmp_path, monkeypatch):
 # Updater side
 # ---------------------------------------------------------------------------
 
-def release_tarball(extra_members=None):
+def release_tarball(extra_members=None, dockerfile=b"FROM scratch\n"):
     buffer = io.BytesIO()
     # Like a GitHub archive: a global pax header carrying the commit id.
     with tarfile.open(fileobj=buffer, mode="w:gz", format=tarfile.PAX_FORMAT,
                       pax_headers={"comment": "0123456789abcdef0123456789abcdef01234567"}) as archive:
-        for name, content in [("ARPVPN-3.1.0/docker/Dockerfile", b"FROM scratch\n"),
+        for name, content in [("ARPVPN-3.1.0/docker/Dockerfile", dockerfile),
                               ("ARPVPN-3.1.0/arpvpn/__init__.py", b"")] + list(extra_members or []):
             info = tarfile.TarInfo(name)
             info.size = len(content)
@@ -199,9 +199,10 @@ class FakeOpener:
 
 
 class FakeDocker:
-    def __init__(self, healthy=True, image="arpvpn:local", build_error=False):
+    def __init__(self, healthy=True, image="arpvpn:local", build_error=False, pull_error=None):
         self.healthy = healthy
         self.build_error = build_error
+        self.pull_error = pull_error
         self.calls = []
         self.containers = {
             "arpvpn": {
@@ -215,6 +216,14 @@ class FakeDocker:
             }
         }
         self.created_spec = None
+
+    def pull_image(self, reference):
+        self.calls.append(("pull", reference))
+        yield {"status": f"Pulling from {reference}"}
+        if self.pull_error:
+            yield {"error": self.pull_error, "errorDetail": {"message": self.pull_error}}
+            return
+        yield {"status": f"Status: Downloaded newer image for {reference}"}
 
     def inspect_container(self, name):
         if name not in self.containers:
@@ -459,6 +468,98 @@ def test_docker_client_uses_daemon_api_version():
     server.close()
     shutil.rmtree(sock_dir, ignore_errors=True)
     assert seen == ["/version", "/v1.56/containers/arpvpn/json"]
+
+
+def test_base_images_come_from_the_dockerfile():
+    text = (
+        "# syntax=docker/dockerfile:1\n"
+        "FROM --platform=linux/amd64 python:3.14-slim-trixie AS base\n"
+        "FROM base AS build\n"
+        "from registry.example.com:5000/tools/builder@sha256:" + "a" * 64 + "\n"
+        "FROM scratch\n"
+        "ARG BASE=python:3.13\n"
+        "FROM ${BASE}\n"
+        "FROM python:3.14-slim-trixie\n"
+    )
+    assert Updater.base_images(text) == [
+        "python:3.14-slim-trixie",
+        "registry.example.com:5000/tools/builder@sha256:" + "a" * 64,
+    ]
+
+
+def test_update_downloads_base_images_before_building(tmp_path):
+    docker = FakeDocker()
+    opener = FakeOpener(release_tarball(dockerfile=b"FROM python:3.14-slim-trixie\nRUN true\n"))
+    updater = make_updater(tmp_path, docker, opener)
+    queue(tmp_path)
+    assert updater.run_request(updater.take_request()) is True
+    names = [call[0] for call in docker.calls]
+    assert names.index("pull") < names.index("build")
+    assert ("pull", "python:3.14-slim-trixie") in docker.calls
+    log = (tmp_path / ".updater" / "update.log").read_text()
+    assert "Downloading base image python:3.14-slim-trixie." in log
+
+
+def test_base_image_download_failure_stops_before_the_build(tmp_path):
+    docker = FakeDocker(pull_error="toomanyrequests: rate limit")
+    opener = FakeOpener(release_tarball(dockerfile=b"FROM python:3.14-slim-trixie\n"))
+    updater = make_updater(tmp_path, docker, opener)
+    queue(tmp_path)
+    assert updater.run_request(updater.take_request()) is False
+    assert [call for call in docker.calls if call[0] != "pull"] == []
+    status = json.loads((tmp_path / ".updater" / "status.json").read_text())
+    assert "rate limit" in status["message"]
+    assert docker.containers["arpvpn"]["State"]["Running"] is True
+
+
+def test_docker_client_builds_without_a_forced_pull_and_pulls_by_reference():
+    import socket
+    import tempfile
+    import threading
+    from arpvpn.updater.docker_api import DockerClient
+
+    sock_dir = tempfile.mkdtemp(prefix="arpvpn-", dir="/tmp")
+    path = os.path.join(sock_dir, "docker.sock")
+    context = os.path.join(sock_dir, "ctx.tar")
+    with tarfile.open(context, "w"):
+        pass
+    server = socket.socket(socket.AF_UNIX, socket.SOCK_STREAM)
+    server.bind(path)
+    server.listen(4)
+    seen = []
+
+    def serve():
+        for _ in range(3):
+            conn, _ = server.accept()
+            data = b""
+            while b"\r\n\r\n" not in data:
+                data += conn.recv(65536)
+            head, _, body = data.partition(b"\r\n\r\n")
+            length = 0
+            for line in head.decode().split("\r\n"):
+                if line.lower().startswith("content-length:"):
+                    length = int(line.split(":", 1)[1])
+            while len(body) < length:
+                body += conn.recv(65536)
+            target = head.decode().split(" ")[1]
+            seen.append(target)
+            reply = b'{"ApiVersion": "1.56"}' if target == "/version" else b'{"status": "done"}\n'
+            conn.sendall(b"HTTP/1.1 200 OK\r\nContent-Type: application/json\r\nContent-Length: "
+                         + str(len(reply)).encode() + b"\r\nConnection: close\r\n\r\n" + reply)
+            conn.close()
+
+    thread = threading.Thread(target=serve, daemon=True)
+    thread.start()
+    client = DockerClient(path, timeout=5)
+    assert list(client.pull_image("python:3.14-slim-trixie")) == [{"status": "done"}]
+    assert list(client.build_image(context, "arpvpn:local", "docker/Dockerfile", {})) == [{"status": "done"}]
+    thread.join(5)
+    server.close()
+    shutil.rmtree(sock_dir, ignore_errors=True)
+    assert seen[0] == "/version"
+    assert seen[1] == "/v1.56/images/create?fromImage=python%3A3.14-slim-trixie"
+    assert seen[2].startswith("/v1.56/build?")
+    assert "pull=" not in seen[2] and "version=2" in seen[2]
 
 
 def test_build_failure_leaves_running_container_untouched(tmp_path):

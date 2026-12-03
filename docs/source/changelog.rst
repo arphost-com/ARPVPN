@@ -6,6 +6,40 @@ All notable changes to this project will be documented here.
 .. note::
     ARPVPN is adhered to `Semantic Versioning <https://semver.org/>`__.
 
+3.2.7
+-----
+
+* Fixed in-app updates failing right away with ``failed to resolve source
+  metadata for docker.io/library/python:3.14-slim-trixie: no active sessions``.
+  The updater asked Docker's builder to look the base image up in the registry
+  itself, which on some Docker engines needs a client session the updater never
+  opens. It now downloads the base images named in the release's Dockerfile
+  first, the same way ``docker pull`` does, and then builds from those. The
+  updater that runs an update is the installed version's, so an install on 3.2.6
+  or older that hits this error has to be updated by hand once, with ``git pull``
+  and ``docker/up.sh`` in its checkout.
+* The GitLab pipeline no longer uses a container registry. It builds the image
+  on the validation host, checks it by image ID through the scan, deploy and
+  smoke steps, and removes images from branch and merge request pipelines when
+  they are done. The image promotion step is gone, and the manual production
+  rollback rebuilds the chosen commit on the production host.
+* VPN clients can reach the private network of a server with two network cards
+  without anything being added by hand. A new interface only applied NAT on its
+  gateway interface, the one facing the internet, so traffic to the LAN left
+  with the client's VPN address and the replies had no way back. Every interface
+  now also applies NAT on the server's other private network interfaces.
+* "Manage local server routes" takes a gateway per subnet. Add ``via <gateway>``
+  to a line, for example ``192.168.50.0/24 via 10.10.10.254``; lines without it
+  use the gateway field. The page now says not to list a network the server is
+  already on.
+* A managed route is added with its interface and ``onlink``, and before the
+  firewall rules, so it goes in even when the server's own route for the
+  gateway's network is missing, and a route that is refused no longer leaves
+  firewall rules behind.
+* Firewall rules that name the VPN interface are only added when they are not
+  there yet, and stopping the interface removes every copy. A start that failed
+  half way used to leave its rules behind, and each retry added another set.
+
 3.2.6
 -----
 

@@ -34,40 +34,46 @@ Pipeline flow
 3. Dedicated security jobs run Semgrep, Trivy repository scanning, Gitleaks,
    TruffleHog, Dependency-Check, and Bandit. High-signal findings block the build
    and reports are retained for one week.
-4. ``build:image`` builds the versioned release archive and container, pushes the
-   commit tag, resolves the registry digest, and exports that immutable digest as
-   a dotenv artifact.
-5. ``security:image`` blocks root/no-user images, missing health checks, embedded
-   version mismatches, and high/critical Trivy image findings.
+4. ``build:image`` builds the versioned release archive and the container image on
+   docker02 as ``arpvpn-ci:p<pipeline id>`` and records its image ID in a dotenv
+   artifact. No container registry is used. The only images downloaded are the
+   public base images named in the Dockerfile.
+5. ``security:image`` checks that the tag still has the recorded image ID, then
+   blocks root/no-user images, missing health checks, embedded version
+   mismatches, and high/critical Trivy image findings. It also runs the start
+   and stop commands ARPVPN writes for an interface inside a throwaway container
+   with a public and a private network interface, and checks the LAN NAT, a route
+   through the LAN gateway, and that firewall rules neither pile up nor stay
+   behind. Every pipeline except a
+   passing protected ``main`` pipeline removes its image afterwards, so branch and
+   merge request images do not stay on docker02.
 6. ``deploy:docker02`` runs automatically on protected ``main``. It validates
    deployment/data paths, installs Compose helpers as ``debian``, repairs the
-   runtime data ownership, and starts the immutable digest without building on
-   the host.
-7. ``smoke:docker02`` requires Docker health ``healthy``, verifies the exact
-   running digest and release version, checks a loopback HTTP/HTTPS endpoint, and
+   runtime data ownership, checks the image ID again and starts that image
+   without building or pulling.
+7. ``smoke:docker02`` requires Docker health ``healthy``, verifies the running
+   image and release version, checks a loopback HTTP/HTTPS endpoint, and
    rejects app-critical files owned by ``gitlab-runner``. It then starts the same
    image once more with empty data, as a first install does, and checks that it
    serves HTTPS with a self-signed certificate and redirects plain HTTP there,
    before removing that container. Once the smoke test passes it purges unused images and build cache on docker02 and logs disk usage
    before and after. Volumes and stopped containers are never pruned.
-8. ``publish:validated-image`` runs only after development smoke succeeds. It
-   publishes the immutable digest as ``3.2.6`` and ``stable`` and refuses to
-   overwrite an existing version tag with another digest.
-9. ``publish:github`` becomes available after the docker02 smoke test and image
-   promotion succeed. It pushes ``main`` and the ``vX.Y.Z`` release tag, uses an
+8. ``publish:github`` becomes available after the docker02 smoke test succeeds. It
+   pushes ``main`` and the ``vX.Y.Z`` release tag, uses an
    allowlisted HTTPS repository, refuses divergent/non-fast-forward
    publication, never force-pushes, and obtains its token only through
    ``GIT_ASKPASS``.
-10. Production on docker03 is then updated from **Settings > Updates** in its own
+9. Production on docker03 is then updated from **Settings > Updates** in its own
     web UI. The updater container builds the tagged release from GitHub, swaps
     the container, and restores the previous one by itself if the new one does
     not become healthy.
-11. ``rollback:production`` is a manual emergency job that puts docker03 back on
-    an explicit registry image given in ``PROD_ROLLBACK_IMAGE``. Afterwards the
-    install reports itself as pipeline managed until it is switched back to a
-    locally built image. It starts ``arpvpn-updater`` next to ARPVPN, so the
-    Updates tab keeps working, and if the health check fails the job log shows
-    the container's last log lines.
+10. ``rollback:production`` is a manual emergency job. Play it on the ``main``
+    pipeline of the commit to go back to. It builds that commit on docker03 under
+    the image name production already runs (``arpvpn:local``), recreates ARPVPN
+    and ``arpvpn-updater`` from it without touching the checkout in the
+    deployment path, runs the smoke test, and removes the untagged previous image
+    and build cache. If the health check fails the job log shows the container's
+    last log lines.
 
 Required protected variables
 ----------------------------
@@ -100,17 +106,13 @@ Docker03 production:
 * ``PROD_URL``
 * ``PROD_HEALTH_URL`` (loopback HTTP/HTTPS only)
 
-Publication and rollback:
+Publication:
 
 * ``GITHUB_PAT``: the global (instance level) GitLab CI variable holding the
   GitHub token. ``publish:github`` is the only job that uses it. Rotate the token
   there; the project no longer keeps its own copy.
-* ``PROD_ROLLBACK_IMAGE``: supplied when an operator explicitly runs the manual
-  rollback job; use a trusted immutable registry digest.
 
-GitLab provides ``CI_REGISTRY_USER`` and ``CI_REGISTRY_PASSWORD`` to jobs. The
-pipeline keeps Docker authentication in per-job temporary directories and does
-not persist registry credentials under the deployment user.
+The pipeline does not log in to any container registry.
 
 Operational safeguards
 ----------------------

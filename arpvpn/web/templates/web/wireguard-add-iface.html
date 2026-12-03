@@ -131,14 +131,14 @@
                         </div>
                         <div id="localRoutesFields" class="form-row">
                             <div class="form-group col-md-4">
-                                {{ form.local_route_gateway.label() }}
+                                {{ form.local_route_gateway.label() }} <small class="text-muted">(default for subnets without "via")</small>
                                 {{ form.local_route_gateway(class="form-control") }}
                             </div>
                             <div class="form-group col-md-4">
                                 {{ form.local_routes.label() }}
-                                {{ form.local_routes(class="form-control", rows='3') }}
+                                {{ form.local_routes(class="form-control", rows='4') }}
                                 <small class="text-muted d-block mt-1">
-                                    Enter one CIDR per line or comma-separated. These routes are managed as `PostUp`/`PostDown`.
+                                    One subnet per line. Add <code>via &lt;gateway&gt;</code> to send a subnet through a different gateway than the one on the left, for example <code>192.168.50.0/24 via 10.10.10.254</code>. Never list a network this server is already on: it reaches those directly, and VPN clients reach them through ARPVPN&#39;s NAT on that network&#39;s interface.
                                 </small>
                             </div>
                         </div>

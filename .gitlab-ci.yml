@@ -11,13 +11,15 @@ stages:
   - image_security
   - deploy_development
   - smoke_development
-  - promote
   - production
   - publication
 
 variables:
   PIP_CACHE_DIR: "$CI_PROJECT_DIR/.cache/pip"
-  ARPVPN_COMMIT_IMAGE: "$CI_REGISTRY_IMAGE:$CI_COMMIT_SHA"
+  # Images are built on docker02 and never pushed to or pulled from a registry.
+  # The tag is per pipeline because branch and merge request pipelines for the
+  # same commit run side by side.
+  ARPVPN_COMMIT_IMAGE: "arpvpn-ci:p$CI_PIPELINE_ID"
 
 workflow:
   rules:
@@ -54,7 +56,7 @@ validate:repository:
     - python3 scripts/ci/validate_release_metadata.py
     - python3 -c 'import pathlib, yaml; yaml.safe_load(pathlib.Path(".gitlab-ci.yml").read_text(encoding="utf-8"))'
     - >-
-      ARPVPN_IMAGE="$CI_REGISTRY_IMAGE:compose-validation"
+      ARPVPN_IMAGE="arpvpn-ci:compose-validation"
       DATA_FOLDER="$CI_PROJECT_DIR/.ci-compose-data"
       ARPVPN_CONTAINER_NAME="arpvpn-ci-$CI_JOB_ID"
       ARPVPN_HTTP_PORT=19085
@@ -191,23 +193,17 @@ build:image:
   script:
     - |
       set -euo pipefail
-      auth_dir="$(mktemp -d "$CI_PROJECT_DIR/.docker-auth-build.XXXXXX")"
-      trap 'rm -rf -- "$auth_dir"' EXIT
-      export DOCKER_CONFIG="$auth_dir"
-      printf '%s' "$CI_REGISTRY_PASSWORD" | docker login "$CI_REGISTRY" -u "$CI_REGISTRY_USER" --password-stdin >/dev/null
-
       rm -rf dist
       ./build.sh
+      # --pull only refreshes the public base image from Docker Hub.
       docker build --pull -f docker/Dockerfile -t "$ARPVPN_COMMIT_IMAGE" .
-      docker push "$ARPVPN_COMMIT_IMAGE"
-      docker pull "$ARPVPN_COMMIT_IMAGE"
 
-      deploy_image="$(docker image inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$ARPVPN_COMMIT_IMAGE" | awk -v prefix="$CI_REGISTRY_IMAGE@sha256:" 'index($0, prefix) == 1 { print; exit }')"
-      test -n "$deploy_image"
+      image_id="$(docker image inspect --format '{{.Id}}' "$ARPVPN_COMMIT_IMAGE")"
+      [[ "$image_id" =~ ^sha256:[0-9a-f]{64}$ ]]
       release_version="$(python3 -c 'from arpvpn.__version__ import release; print(release)')"
       {
-        printf 'ARPVPN_COMMIT_IMAGE=%s\n' "$ARPVPN_COMMIT_IMAGE"
-        printf 'ARPVPN_DEPLOY_IMAGE=%s\n' "$deploy_image"
+        printf 'ARPVPN_DEPLOY_IMAGE=%s\n' "$ARPVPN_COMMIT_IMAGE"
+        printf 'ARPVPN_EXPECTED_IMAGE_ID=%s\n' "$image_id"
         printf 'ARPVPN_RELEASE_VERSION=%s\n' "$release_version"
       } > build.env
   artifacts:
@@ -230,7 +226,7 @@ security:image:
   script:
     - |
       set -euo pipefail
-      docker pull "$ARPVPN_DEPLOY_IMAGE"
+      test "$(docker image inspect --format '{{.Id}}' "$ARPVPN_DEPLOY_IMAGE")" = "$ARPVPN_EXPECTED_IMAGE_ID"
       image_user="$(docker image inspect --format '{{.Config.User}}' "$ARPVPN_DEPLOY_IMAGE")"
       case "$image_user" in
         "" | root | 0 | 0:0)
@@ -243,7 +239,16 @@ security:image:
       test "$healthcheck" != "null"
       observed_version="$(docker run --rm --entrypoint /bin/bash "$ARPVPN_DEPLOY_IMAGE" -lc 'cd /var/www/arpvpn && PYTHONPATH=/var/www/arpvpn /var/www/arpvpn/venv/bin/python -c "from arpvpn.__version__ import release; print(release)"' | tail -n1)"
       test "$observed_version" = "$ARPVPN_RELEASE_VERSION"
+      ./scripts/ci/smoke_two_nic.sh
       trivy image --scanners vuln,secret,misconfig --ignore-unfixed --severity HIGH,CRITICAL --format json --output trivy-image-report.json --exit-code 1 "$ARPVPN_DEPLOY_IMAGE"
+  # Only the protected main pipeline deploys its image to docker02. Every other
+  # pipeline, and a main pipeline whose image failed the scan, removes it here
+  # so images do not pile up on the dev box.
+  after_script:
+    - |
+      if [ "${CI_COMMIT_BRANCH:-}" != "$CI_DEFAULT_BRANCH" ] || [ "$CI_COMMIT_REF_PROTECTED" != "true" ] || [ "$CI_JOB_STATUS" != "success" ]; then
+        docker image rm "$ARPVPN_COMMIT_IMAGE" >/dev/null 2>&1 && echo "Removed $ARPVPN_COMMIT_IMAGE from docker02." || true
+      fi
   artifacts:
     when: always
     expire_in: 1 week
@@ -306,17 +311,6 @@ smoke:docker02:
     - ./scripts/ci/smoke_fresh_install.sh
     - ./scripts/ci/prune_images.sh
 
-publish:validated-image:
-  extends: .protected_main_job
-  stage: promote
-  interruptible: false
-  needs:
-    - job: build:image
-      artifacts: true
-    - smoke:docker02
-  script:
-    - ./scripts/ci/promote_image.sh
-
 rollback:production:
   extends: .manual_protected_main_job
   stage: production
@@ -326,24 +320,20 @@ rollback:production:
   resource_group: arpvpn-docker03
   needs:
     - smoke:docker02
+  # Play it on the main pipeline of the commit to go back to. It rebuilds that
+  # commit on docker03 and recreates ARPVPN and its updater from the result.
   variables:
     ARPVPN_DEPLOY_PATH: "$PROD_DEPLOY_PATH"
     ARPVPN_DATA_FOLDER: "$PROD_DATA_FOLDER"
     ARPVPN_ENV_FILE: "$PROD_ENV_FILE"
     ARPVPN_CONTAINER_NAME: "$PROD_CONTAINER_NAME"
     ARPVPN_COMPOSE_PROJECT: "$PROD_COMPOSE_PROJECT"
-    ARPVPN_HTTP_PORT: "$PROD_HTTP_PORT"
-    ARPVPN_HTTPS_PORT: "$PROD_HTTPS_PORT"
-    ARPVPN_COOKIE_SUFFIX: "production"
     ARPVPN_HEALTH_URL: "$PROD_HEALTH_URL"
-    ARPVPN_START_UPDATER: "1"
   environment:
     name: production
     url: "$PROD_URL"
   script:
-    - test -n "$PROD_ROLLBACK_IMAGE"
-    - ARPVPN_DEPLOY_IMAGE="$PROD_ROLLBACK_IMAGE" ARPVPN_ALLOW_REGISTRY_ROLLBACK_IMAGE=1 ./scripts/ci/deploy_local.sh
-    - ARPVPN_DEPLOY_IMAGE="$PROD_ROLLBACK_IMAGE" ARPVPN_RELEASE_VERSION="" ./scripts/ci/smoke_local.sh
+    - ./scripts/ci/rollback_production.sh
 
 publish:github:
   extends: .manual_protected_main_job
@@ -353,6 +343,5 @@ publish:github:
   # Updates tab, so publication follows the docker02 validation directly.
   needs:
     - smoke:docker02
-    - publish:validated-image
   script:
     - ./scripts/ci/publish_github.sh

@@ -7,11 +7,8 @@ required=(
   ARPVPN_DEPLOY_IMAGE
   ARPVPN_CONTAINER_NAME
   ARPVPN_COMPOSE_PROJECT
+  ARPVPN_EXPECTED_IMAGE_ID
   CI_PROJECT_DIR
-  CI_REGISTRY
-  CI_REGISTRY_IMAGE
-  CI_REGISTRY_USER
-  CI_REGISTRY_PASSWORD
 )
 for name in "${required[@]}"; do
   if [[ -z "${!name:-}" ]]; then
@@ -64,21 +61,15 @@ if [[ "$deploy_path" == "/" || "$data_folder" == "/" || "$deploy_path" == "$data
   exit 1
 fi
 
-image_prefix="$CI_REGISTRY_IMAGE@sha256:"
-if [[ "$ARPVPN_DEPLOY_IMAGE" != "$image_prefix"* ]]; then
-  if [[ "${ARPVPN_ALLOW_REGISTRY_ROLLBACK_IMAGE:-0}" != "1" || "$ARPVPN_DEPLOY_IMAGE" != "$CI_REGISTRY/"* ]]; then
-    echo "Deployment image must be an immutable digest from this project registry." >&2
-    exit 1
-  fi
-else
-  image_digest="${ARPVPN_DEPLOY_IMAGE#"$image_prefix"}"
-  if [[ ! "$image_digest" =~ ^[0-9a-f]{64}$ ]]; then
-    echo "Deployment image has an invalid sha256 digest." >&2
-    exit 1
-  fi
+# Images are built on this host by the pipeline and never come from a registry.
+# The tag names the pipeline; the image ID recorded at build time proves the
+# tag still points at the image that pipeline built and scanned.
+if [[ ! "$ARPVPN_DEPLOY_IMAGE" =~ ^arpvpn-ci:[A-Za-z0-9._-]+$ ]]; then
+  echo "Deployment image must be a pipeline image built on this host (arpvpn-ci:<tag>)." >&2
+  exit 1
 fi
-if [[ "$ARPVPN_DEPLOY_IMAGE" =~ [[:space:]] ]]; then
-  echo "Deployment image contains whitespace." >&2
+if [[ ! "$ARPVPN_EXPECTED_IMAGE_ID" =~ ^sha256:[0-9a-f]{64}$ ]]; then
+  echo "The expected image ID must be a sha256 image ID." >&2
   exit 1
 fi
 
@@ -123,29 +114,10 @@ sudo -n find "$data_folder" -type d -exec chmod 2770 {} +
 sudo -n find "$data_folder" -type f -exec chmod 0660 {} +
 sudo -n chown -R "$runtime_uid:$runtime_gid" "$data_folder"
 
-auth_dir="$(mktemp -d "/tmp/arpvpn-docker-auth-${CI_JOB_ID:-manual}.XXXXXX")"
-cleanup() {
-  sudo -n rm -rf -- "$auth_dir"
-}
-trap cleanup EXIT
-sudo -n chown "$deploy_uid:$deploy_gid" "$auth_dir"
-use_local_image="${ARPVPN_USE_LOCAL_ROLLBACK_IMAGE:-0}"
-if [[ "$use_local_image" == "1" ]]; then
-  expected_image_id="${ARPVPN_EXPECTED_LOCAL_IMAGE_ID:-}"
-  if [[ ! "$expected_image_id" =~ ^sha256:[0-9a-f]{64}$ ]]; then
-    echo "A trusted local rollback requires an immutable expected image ID." >&2
-    exit 1
-  fi
-  observed_image_id="$(sudo -n -u "$deploy_user" docker image inspect --format '{{.Id}}' "$ARPVPN_DEPLOY_IMAGE" 2>/dev/null || true)"
-  if [[ "$observed_image_id" != "$expected_image_id" ]]; then
-    echo "The trusted previous image is not available locally with the expected image ID." >&2
-    exit 1
-  fi
-  echo "Using the verified locally cached previous image for restoration."
-else
-  printf '%s' "$CI_REGISTRY_PASSWORD" | sudo -n -u "$deploy_user" env DOCKER_CONFIG="$auth_dir" \
-    docker login "$CI_REGISTRY" -u "$CI_REGISTRY_USER" --password-stdin >/dev/null
-  sudo -n -u "$deploy_user" env DOCKER_CONFIG="$auth_dir" docker pull "$ARPVPN_DEPLOY_IMAGE"
+observed_image_id="$(sudo -n -u "$deploy_user" docker image inspect --format '{{.Id}}' "$ARPVPN_DEPLOY_IMAGE" 2>/dev/null || true)"
+if [[ "$observed_image_id" != "$ARPVPN_EXPECTED_IMAGE_ID" ]]; then
+  echo "$ARPVPN_DEPLOY_IMAGE on this host is not the image this pipeline built and scanned." >&2
+  exit 1
 fi
 services=("$service_name")
 # Production updates itself from Settings > Updates, which needs the updater
@@ -153,9 +125,9 @@ services=("$service_name")
 if [[ "${ARPVPN_START_UPDATER:-0}" == "1" ]]; then
   services+=("${ARPVPN_UPDATER_SERVICE_NAME:-arpvpn-updater}")
 fi
-sudo -n -u "$deploy_user" env DOCKER_CONFIG="$auth_dir" \
+sudo -n -u "$deploy_user" \
   docker compose -p "$ARPVPN_COMPOSE_PROJECT" -f "$deploy_path/docker-compose.yaml" \
-  --env-file "$env_path" up -d --no-build --force-recreate "${services[@]}"
+  --env-file "$env_path" up -d --no-build --pull never --force-recreate "${services[@]}"
 
 if [[ -n "${ARPVPN_DEPLOY_RESULT_FILE:-}" ]]; then
   case "$(realpath -m -- "$ARPVPN_DEPLOY_RESULT_FILE")" in
@@ -171,4 +143,4 @@ if [[ -n "${ARPVPN_DEPLOY_RESULT_FILE:-}" ]]; then
   } > "$ARPVPN_DEPLOY_RESULT_FILE"
 fi
 
-echo "Started $ARPVPN_CONTAINER_NAME with the requested registry image."
+echo "Started $ARPVPN_CONTAINER_NAME with $ARPVPN_DEPLOY_IMAGE ($ARPVPN_EXPECTED_IMAGE_ID)."

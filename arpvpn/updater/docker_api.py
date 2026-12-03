@@ -144,18 +144,31 @@ class DockerClient:
         # version=2 selects BuildKit, which the ARPVPN Dockerfile needs (COPY
         # --chmod) and which works with an uploaded tar context without a client
         # session. The classic builder is deprecated in current Docker releases.
+        # No forced pull: asking BuildKit to look the base image up in the
+        # registry can need a client session this client never opens ("no
+        # active sessions" on some Docker engines). The updater downloads the
+        # base images with pull_image() first, so the build finds them locally.
         query = {
             "t": tag,
             "dockerfile": dockerfile,
             "buildargs": json.dumps(buildargs),
             "rm": "1",
-            "pull": "1",
             "version": "2",
         }
         with open(context_tar_path, "rb") as handle:
             data = handle.read()
         conn, response = self._request("POST", "/build", query=query, body=data,
                                        headers={"Content-Type": "application/x-tar"}, timeout=timeout)
+        yield from self._json_stream(conn, response)
+
+    def pull_image(self, reference: str, timeout: float = 1800.0) -> Iterator[Dict[str, Any]]:
+        """Download an image the way "docker pull" does, yielding the daemon's JSON progress messages."""
+        conn, response = self._request("POST", "/images/create", query={"fromImage": reference},
+                                       timeout=timeout)
+        yield from self._json_stream(conn, response)
+
+    @staticmethod
+    def _json_stream(conn, response) -> Iterator[Dict[str, Any]]:
         try:
             if response.status != 200:
                 raise DockerError(response.status, response.read().decode("utf-8", errors="replace"))
