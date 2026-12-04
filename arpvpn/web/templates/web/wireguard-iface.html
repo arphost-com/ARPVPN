@@ -190,15 +190,27 @@
                         </div>
                     </div>
                     <div id="localRoutesFields" class="form-row">
-                        <div class="form-group col-md-4">
-                            {{ form.local_route_gateway.label() }} <small class="text-muted">(default for subnets without "via")</small>
-                            {{ form.local_route_gateway(class="form-control") }}
-                        </div>
-                        <div class="form-group col-md-4">
-                            {{ form.local_routes.label() }}
-                            {{ form.local_routes(class="form-control", rows='4') }}
-                            <small class="text-muted d-block mt-1">
-                                One subnet per line. Add <code>via &lt;gateway&gt;</code> to send a subnet through a different gateway than the one on the left, for example <code>192.168.50.0/24 via 10.10.10.254</code>. Never list a network this server is already on: it reaches those directly, and VPN clients reach them through ARPVPN&#39;s NAT on that network&#39;s interface.
+                        <div class="form-group col-md-8">
+                            <label class="d-block mb-1">Routes</label>
+                            <div id="localRouteRows" class="d-none"></div>
+                            <button id="addLocalRoute" type="button" class="btn btn-sm btn-outline-primary mb-2 d-none">
+                                <i class="fas fa-plus mr-1"></i>Add route
+                            </button>
+                            <div id="localRoutesRaw" class="form-row">
+                                <div class="form-group col-md-6">
+                                    {{ form.local_route_gateway.label() }}
+                                    {{ form.local_route_gateway(class="form-control") }}
+                                </div>
+                                <div class="form-group col-md-6">
+                                    {{ form.local_routes.label() }}
+                                    {{ form.local_routes(class="form-control", rows='4') }}
+                                    <small class="text-muted d-block mt-1">One subnet per line, optionally followed by <code>via &lt;gateway&gt;</code>.</small>
+                                </div>
+                            </div>
+                            <small class="text-muted d-block">
+                                Each route sends a subnet through a gateway on this server&#39;s network, such as your firewall
+                                (example: <code>10.10.11.0/24</code> through <code>10.10.10.1</code>). Never add a network this
+                                server is already on: it reaches those directly, and VPN clients reach them through ARPVPN&#39;s NAT.
                             </small>
                         </div>
                     </div>

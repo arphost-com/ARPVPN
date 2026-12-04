@@ -370,10 +370,19 @@ body {
   opacity: 1;
 }
 
+/* Bootstrap paints a focused field white with dark text. Keep the theme's
+   field colors while a field is being edited. */
 .form-control:focus,
 .custom-select:focus {
+  background-color: var(--theme-input-bg);
+  color: var(--theme-input-text);
+  caret-color: var(--theme-input-text);
   border-color: var(--theme-primary);
   box-shadow: 0 0 0 0.2rem rgba(47, 125, 246, 0.2);
+}
+
+.form-control:-moz-focusring {
+  text-shadow: 0 0 0 var(--theme-input-text);
 }
 
 .auth-card .form-control,

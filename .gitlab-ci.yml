@@ -85,6 +85,25 @@ test:python:
       "$venv/bin/python" scripts/validate_openapi.py
       PYTHON_BIN="$venv/bin/python" ./scripts/check_api_artifacts.sh
 
+test:js:
+  extends: .branch_job
+  stage: test
+  needs:
+    - validate:repository
+  # docker02 has no Node. The page scripts are tested in a public Node image
+  # that is removed again afterwards, so it does not stay on the dev box.
+  variables:
+    NODE_TEST_IMAGE: "node:22-bookworm-slim"
+  script:
+    - |
+      set -euo pipefail
+      trap 'docker image rm "$NODE_TEST_IMAGE" >/dev/null 2>&1 || true' EXIT
+      docker run --rm -v "$CI_PROJECT_DIR:/src:ro" -e SRC=/src "$NODE_TEST_IMAGE" sh -ec '
+        mkdir -p /tmp/jstest && cd /tmp/jstest
+        npm install --silent --no-audit --no-fund jsdom@25.0.1 jquery@3.5.1 >/dev/null
+        cp /src/tests/js/*.mjs .
+        for test in *.test.mjs; do node "$test"; done'
+
 security:semgrep:
   extends: .branch_job
   stage: security
@@ -184,6 +203,7 @@ build:image:
   needs:
     - validate:repository
     - test:python
+    - test:js
     - security:semgrep
     - security:trivy-repository
     - security:gitleaks

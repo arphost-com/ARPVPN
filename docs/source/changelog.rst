@@ -6,6 +6,17 @@ All notable changes to this project will be documented here.
 .. note::
     ARPVPN is adhered to `Semantic Versioning <https://semver.org/>`__.
 
+3.2.8
+-----
+
+* Routes on the interface page are now rows, each with a subnet and a gateway,
+  with an **Add route** button and a remove button per row. The page still
+  sends the same two fields as before, so saved interfaces load into the rows
+  as they are, and without JavaScript the plain fields still work.
+* Fixed form fields turning white with dark text while being edited on the
+  dark theme. Bootstrap's focus style replaced the theme's field colors
+  everywhere except the login page.
+
 3.2.7
 -----
 
