@@ -74,7 +74,7 @@ def test_release_metadata_validator_passes_for_repository_state():
     )
 
     assert completed.returncode == 0, completed.stderr
-    assert "3.2.7" in completed.stdout
+    assert "3.2.8" in completed.stdout
 
 
 def _config_load_calls(path: Path):
@@ -269,4 +269,13 @@ def test_every_pipeline_runs_the_two_nic_routing_check_on_the_built_image():
     # Its own network namespace: never the host's routes or firewall.
     assert "--network host" not in source and "--privileged" not in source
     assert "docker run --rm -i --cap-add NET_ADMIN" in source
+
+
+def test_page_scripts_are_tested_in_a_throwaway_node_image():
+    pipeline = load_pipeline()
+    assert "test:js" in pipeline["build:image"]["needs"]
+    script = "\n".join(pipeline["test:js"]["script"])
+    assert 'docker image rm "$NODE_TEST_IMAGE"' in script
+    assert '"$CI_PROJECT_DIR:/src:ro"' in script
+    assert (ROOT / "tests/js/route_rows.test.mjs").exists()
 
