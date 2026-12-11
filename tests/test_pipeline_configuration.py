@@ -74,7 +74,7 @@ def test_release_metadata_validator_passes_for_repository_state():
     )
 
     assert completed.returncode == 0, completed.stderr
-    assert "3.2.8" in completed.stdout
+    assert "3.2.9" in completed.stdout
 
 
 def _config_load_calls(path: Path):
@@ -278,4 +278,14 @@ def test_page_scripts_are_tested_in_a_throwaway_node_image():
     assert 'docker image rm "$NODE_TEST_IMAGE"' in script
     assert '"$CI_PROJECT_DIR:/src:ro"' in script
     assert (ROOT / "tests/js/route_rows.test.mjs").exists()
+
+
+def test_every_pipeline_runs_the_updater_against_a_containerd_store_engine():
+    script = "\n".join(load_pipeline()["security:image"]["script"])
+    assert script.index("./scripts/ci/smoke_updater_engine.sh") < script.index("trivy image")
+    source = (ROOT / "scripts/ci/smoke_updater_engine.sh").read_text(encoding="utf-8")
+    assert "containerd-snapshotter" in source and "trap cleanup EXIT" in source
+    assert 'docker image rm "$engine_image"' in source
+    check = (ROOT / "scripts/ci/updater_engine_check.py").read_text(encoding="utf-8")
+    assert "io.containerd.snapshotter.v1" in check
 
