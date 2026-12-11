@@ -543,7 +543,8 @@ def test_base_image_download_failure_stops_before_the_build(tmp_path):
     updater = make_updater(tmp_path, docker, opener)
     queue(tmp_path)
     assert updater.run_request(updater.take_request()) is False
-    assert [call for call in docker.calls if call[0] != "pull"] == []
+    assert not any(call[0] in ("build", "stop", "rename", "create") for call in docker.calls)
+    assert docker.tags == {"arpvpn:local": "sha256:old"}
     status = json.loads((tmp_path / ".updater" / "status.json").read_text())
     assert "rate limit" in status["message"]
     assert docker.containers["arpvpn"]["State"]["Running"] is True

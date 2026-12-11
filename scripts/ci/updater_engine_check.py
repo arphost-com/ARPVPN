@@ -26,6 +26,11 @@ RELEASES = tempfile.mkdtemp(prefix="releases-")
 docker = DockerClient(os.environ.get("ENGINE_SOCKET", "/sock/docker.sock"), timeout=300)
 
 
+def check(condition, message):
+    if not condition:
+        raise SystemExit(f"FAILED: {message}")
+
+
 def step(message):
     print(f"-- {message}", flush=True)
 
@@ -55,7 +60,7 @@ def build_directly(label):
         info.size = len(data)
         archive.addfile(info, io.BytesIO(data))
     for message in docker.build_image(context, IMAGE, "docker/Dockerfile", {}):
-        assert not message.get("error"), message
+        check(not message.get("error"), message)
 
 
 def image_id(ref):
@@ -94,11 +99,11 @@ def update(updater, tag):
 
 info = wait_for_engine()
 driver = dict(tuple(pair) for pair in info.get("DriverStatus") or [] if len(pair) == 2)
-assert driver.get("driver-type") == "io.containerd.snapshotter.v1", f"engine is not using the containerd store: {info.get('DriverStatus')}"
+check(driver.get("driver-type") == "io.containerd.snapshotter.v1", f"engine is not using the containerd store: {info.get('DriverStatus')}")
 step(f"engine {info.get('ServerVersion')} with the containerd image store")
 
 for message in docker.pull_image(BASE):
-    assert not message.get("error"), message
+    check(not message.get("error"), message)
 build_directly("v9.0.0")
 docker.create_container("arpvpn", {"Image": IMAGE, "Labels": {"com.docker.compose.service": "arpvpn"}})
 docker.start_container("arpvpn")
@@ -111,28 +116,28 @@ updater = Updater(tempfile.mkdtemp(prefix="data-"), "arpvpn", docker,
 step("update to a healthy release")
 write_release("v9.0.1")
 ok, status = update(updater, "v9.0.1")
-assert ok, status
+check(ok, status)
 second = image_id(IMAGE)
-assert second and second != first
-assert docker.inspect_container("arpvpn")["Image"] == second
-assert image_id(BACKUP) is None, "the backup name was left behind"
+check(second and second != first, "second and second != first")
+check(docker.inspect_container("arpvpn")["Image"] == second, "docker.inspect_container('arpvpn')['Image'] == second")
+check(image_id(BACKUP) is None, "the backup name was left behind")
 
 step("update to a release that never becomes healthy, which must roll back")
 write_release("v9.0.2", healthy=False)
 ok, status = update(updater, "v9.0.2")
-assert not ok and "restored" in status["message"], status
+check(not ok and "restored" in status["message"], status)
 container = docker.inspect_container("arpvpn")
-assert container["Image"] == second and container["State"]["Running"], container["State"]
-assert image_id(IMAGE) == second, "the image name still points at the failed build"
-assert image_id(BACKUP) is None, "the backup name was left behind"
+check(container["Image"] == second and container["State"]["Running"], container["State"])
+check(image_id(IMAGE) == second, "the image name still points at the failed build")
+check(image_id(BACKUP) is None, "the backup name was left behind")
 wait_healthy("arpvpn")
 
 step("an install whose running image Docker already forgot, like docker03 on 2026-12-11")
 build_directly("v9.0.3")
-assert image_id(second) is None, "the store kept the running image after its name moved; the test proves nothing"
+check(image_id(second) is None, "the store kept the running image after its name moved; the test proves nothing")
 write_release("v9.0.4")
 ok, status = update(updater, "v9.0.4")
-assert not ok and "docker/up.sh" in status["message"], status
-assert docker.inspect_container("arpvpn")["State"]["Running"]
+check(not ok and "docker/up.sh" in status["message"], status)
+check(docker.inspect_container("arpvpn")["State"]["Running"], "docker.inspect_container('arpvpn')['State']['Running']")
 
 print("Updater engine test passed: update, rollback and a forgotten running image on the containerd image store.")
