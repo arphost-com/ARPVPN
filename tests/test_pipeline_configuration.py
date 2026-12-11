@@ -298,3 +298,10 @@ def test_wireguard_tools_download_has_a_checked_fallback():
     assert "859f8af03702db5e5c43f8ece77f5ebef40a2f4627c3e03997a031d4940ea9bc" in source
     assert "checksum mismatch" in source
 
+
+def test_scripts_the_build_and_pipeline_run_are_executable():
+    import os
+    for path in ["scripts/install.sh", "build.sh", "docker/up.sh", *sorted(
+            str(p.relative_to(ROOT)) for p in (ROOT / "scripts/ci").glob("*.sh"))]:
+        assert os.access(ROOT / path, os.X_OK), f"{path} lost its executable bit"
+
