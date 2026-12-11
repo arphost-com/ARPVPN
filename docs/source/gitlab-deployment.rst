@@ -44,7 +44,10 @@ Pipeline flow
    and stop commands ARPVPN writes for an interface inside a throwaway container
    with a public and a private network interface, and checks the LAN NAT, a route
    through the LAN gateway, and that firewall rules neither pile up nor stay
-   behind. Every pipeline except a
+   behind. Then it runs the updater from the image against a throwaway Docker
+   engine that uses the containerd image store, like production, through a
+   real update, a real rollback, and an install whose running image Docker
+   has already forgotten. Every pipeline except a
    passing protected ``main`` pipeline removes its image afterwards, so branch and
    merge request images do not stay on docker02.
 6. ``deploy:docker02`` runs automatically on protected ``main``. It validates

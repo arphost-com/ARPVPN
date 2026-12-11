@@ -199,14 +199,21 @@ class FakeOpener:
 
 
 class FakeDocker:
-    def __init__(self, healthy=True, image="arpvpn:local", build_error=False, pull_error=None):
+    OLD_CONFIG = {"Env": ["PATH=/x"], "Cmd": ["/bin/bash", "/entrypoint.sh"], "User": "arpvpn",
+                  "Labels": {"com.docker.compose.service": "arpvpn"}}
+
+    def __init__(self, healthy=True, image="arpvpn:local", build_error=False, pull_error=None, running_image="sha256:old"):
+        # Like Docker's containerd image store: an image that loses its last
+        # name is forgotten, even while a container still runs it.
+        self.images = {"sha256:old": {"Id": "sha256:old", "Config": dict(self.OLD_CONFIG)}}
+        self.tags = {image: "sha256:old"} if "/" not in image else {}
         self.healthy = healthy
         self.build_error = build_error
         self.pull_error = pull_error
         self.calls = []
         self.containers = {
             "arpvpn": {
-                "Image": "sha256:old",
+                "Image": running_image,
                 "Config": {"Image": image, "Env": ["PATH=/x", "ARPVPN_HTTP_PORT=8085"], "Cmd": ["/bin/bash", "-lc", "x"],
                            "User": "arpvpn", "Labels": {"com.docker.compose.service": "arpvpn",
                                                                        "com.docker.compose.image": "sha256:old"}},
@@ -230,11 +237,21 @@ class FakeDocker:
             raise DockerError(404, "no such container")
         return self.containers[name]
 
+    def _forget_unnamed(self, image_id):
+        if image_id and image_id not in self.tags.values():
+            self.images.pop(image_id, None)
+
+    def _set_tag(self, name, image_id):
+        previous = self.tags.get(name)
+        self.tags[name] = image_id
+        if previous and previous != image_id:
+            self._forget_unnamed(previous)
+
     def inspect_image(self, ref):
-        if ref == "sha256:old":
-            return {"Id": "sha256:old", "Config": {"Env": ["PATH=/x"], "Cmd": ["/bin/bash", "/entrypoint.sh"], "User": "arpvpn",
-                                                   "Labels": {"com.docker.compose.service": "arpvpn"}}}
-        return {"Id": "sha256:new", "Config": {}}
+        image_id = self.tags.get(ref, ref)
+        if image_id not in self.images:
+            raise DockerError(404, f"No such image: {ref}")
+        return self.images[image_id]
 
     def build_image(self, context, tag, dockerfile, buildargs):
         self.calls.append(("build", tag, dockerfile, dict(buildargs)))
@@ -245,6 +262,8 @@ class FakeDocker:
         if self.build_error:
             yield {"error": "process did not complete successfully", "errorDetail": {"message": "process did not complete successfully"}}
             return
+        self.images["sha256:new"] = {"Id": "sha256:new", "Config": {}}
+        self._set_tag(tag, "sha256:new")
         yield {"id": "moby.image.id", "aux": {"ID": "sha256:new"}}
 
     def stop_container(self, name, timeout_seconds=30):
@@ -274,9 +293,17 @@ class FakeDocker:
 
     def tag_image(self, ref, repository, tag):
         self.calls.append(("tag", ref, repository, tag))
+        image_id = self.tags.get(ref, ref)
+        if image_id not in self.images:
+            raise DockerError(404, f"No such image: {ref}")
+        self._set_tag(f"{repository}:{tag}", image_id)
 
     def remove_image(self, ref):
         self.calls.append(("rmi", ref))
+        if ref in self.tags:
+            self._forget_unnamed(self.tags.pop(ref))
+        else:
+            self.images.pop(ref, None)
 
     def container_logs(self, name, tail=80):
         return "boom"
@@ -291,12 +318,17 @@ def queue(tmp_path, tag="v3.1.0"):
     (tmp_path / ".update-request.json").write_text(json.dumps({"id": "abc", "tag": tag, "requested_by": "admin"}))
 
 
-def test_successful_update_does_not_retag(tmp_path):
+def test_successful_update_keeps_the_new_image_and_drops_the_backup_name(tmp_path):
     docker = FakeDocker()
     updater = make_updater(tmp_path, docker)
     queue(tmp_path)
     assert updater.run_request(updater.take_request()) is True
-    assert not any(call[0] == "tag" for call in docker.calls)
+    backup = ("tag", "sha256:old", "arpvpn", "local-pre-update")
+    assert docker.calls.index(backup) < docker.calls.index(("build", "arpvpn:local", "docker/Dockerfile", {"ARPVPN_UID": "1000"}))
+    assert not any(call[0] == "tag" and call[2:] == ("arpvpn", "local") for call in docker.calls)
+    assert ("rmi", "arpvpn:local-pre-update") in docker.calls
+    assert docker.tags == {"arpvpn:local": "sha256:new"}
+    assert "sha256:old" not in docker.images
 
 
 def test_successful_update_rebuilds_and_swaps_container(tmp_path):
@@ -328,9 +360,14 @@ def test_unhealthy_update_restores_previous_container(tmp_path):
     assert updater.run_request(updater.take_request()) is False
     assert docker.containers["arpvpn"]["Image"] == "sha256:old"
     assert ("rename", "arpvpn-pre-update", "arpvpn") in docker.calls
-    assert ("tag", "sha256:old", "arpvpn", "local") in docker.calls
+    # The build moved the name, so the store only still knows the old image
+    # through its backup name; the rollback restores the name from there.
+    restore = ("tag", "arpvpn:local-pre-update", "arpvpn", "local")
+    assert restore in docker.calls
+    assert docker.calls.index(("start", "arpvpn")) < docker.calls.index(restore)
     assert ("rmi", "sha256:new") in docker.calls
-    assert docker.calls.index(("start", "arpvpn")) < docker.calls.index(("tag", "sha256:old", "arpvpn", "local"))
+    assert docker.tags == {"arpvpn:local": "sha256:old"}
+    assert "sha256:old" in docker.images and "sha256:new" not in docker.images
     status = json.loads((tmp_path / ".updater" / "status.json").read_text())
     assert status["state"] == "failed" and "restored" in status["message"]
 
@@ -506,7 +543,8 @@ def test_base_image_download_failure_stops_before_the_build(tmp_path):
     updater = make_updater(tmp_path, docker, opener)
     queue(tmp_path)
     assert updater.run_request(updater.take_request()) is False
-    assert [call for call in docker.calls if call[0] != "pull"] == []
+    assert not any(call[0] in ("build", "stop", "rename", "create") for call in docker.calls)
+    assert docker.tags == {"arpvpn:local": "sha256:old"}
     status = json.loads((tmp_path / ".updater" / "status.json").read_text())
     assert "rate limit" in status["message"]
     assert docker.containers["arpvpn"]["State"]["Running"] is True
@@ -568,6 +606,7 @@ def test_build_failure_leaves_running_container_untouched(tmp_path):
     queue(tmp_path)
     assert updater.run_request(updater.take_request()) is False
     assert not any(call[0] in ("stop", "rename", "create") for call in docker.calls)
+    assert docker.tags == {"arpvpn:local": "sha256:old"}
     log = (tmp_path / ".updater" / "update.log").read_text()
     assert "[1/2] FROM docker.io/library/python:3.14" in log
     assert "[2/2] RUN install.sh" in log
@@ -621,3 +660,32 @@ def test_build_context_drops_github_pax_headers(tmp_path):
         assert archive.extractfile("docker/Dockerfile").read() == b"FROM scratch\n"
         for member in archive.getmembers():
             assert "comment" not in member.pax_headers
+
+
+def test_update_stops_before_building_when_docker_forgot_the_running_image(tmp_path):
+    # docker03 on 2026-12-11: an older updater built the new image, which took
+    # the name, and the containerd store forgot the image still running.
+    docker = FakeDocker(running_image="sha256:forgotten")
+    updater = make_updater(tmp_path, docker)
+    queue(tmp_path)
+    assert updater.run_request(updater.take_request()) is False
+    assert not any(call[0] in ("build", "pull", "stop", "tag") for call in docker.calls)
+    status = json.loads((tmp_path / ".updater" / "status.json").read_text())
+    assert "docker/up.sh" in status["message"]
+    assert docker.containers["arpvpn"]["State"]["Running"] is True
+
+
+def test_identical_build_keeps_the_running_container(tmp_path):
+    docker = FakeDocker()
+
+    def same_image(context, tag, dockerfile, buildargs):
+        docker.calls.append(("build", tag, dockerfile, dict(buildargs)))
+        yield {"id": "moby.image.id", "aux": {"ID": "sha256:old"}}
+
+    docker.build_image = same_image
+    updater = make_updater(tmp_path, docker)
+    queue(tmp_path)
+    assert updater.run_request(updater.take_request()) is True
+    assert not any(call[0] in ("stop", "create") for call in docker.calls)
+    assert docker.tags == {"arpvpn:local": "sha256:old"} and "sha256:old" in docker.images
+

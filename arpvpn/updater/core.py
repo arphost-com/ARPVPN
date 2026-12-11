@@ -29,6 +29,8 @@ MAX_TARBALL_BYTES = 50 * 1024 * 1024
 HEALTH_TIMEOUT_SECONDS = 240
 NO_HEALTHCHECK_SETTLE_SECONDS = 20
 OLD_SUFFIX = "-pre-update"
+# Tag suffix that keeps the running image known to Docker during an update.
+BACKUP_TAG_SUFFIX = "-pre-update"
 COMPOSE_IMAGE_LABEL = "com.docker.compose.image"
 
 # Container settings that compose copies from the image unless the compose file
@@ -216,16 +218,58 @@ class Updater:
         return True
 
     # Update steps -----------------------------------------------------------------
+    @staticmethod
+    def split_image(image: str):
+        repository, _, tag = image.rpartition(":")
+        if not repository or "/" in tag:
+            repository, tag = image, "latest"
+        return repository, tag
+
+    def backup_ref(self, image: str) -> str:
+        repository, tag = self.split_image(image)
+        return f"{repository}:{tag}{BACKUP_TAG_SUFFIX}"
+
     def perform_update(self, tag: str, image: str):
-        self.set_status(step="downloading")
-        with tempfile.TemporaryDirectory(prefix="arpvpn-update-") as workdir:
-            context_path = os.path.join(workdir, "context.tar")
-            self.download_context(tag, context_path)
-            self.set_status(step="building")
-            self.pull_base_images(context_path)
-            self.build(context_path, image)
-        self.set_status(step="replacing")
-        self.replace_container(image)
+        # Look at the running image and give it a second name before building.
+        # With Docker's containerd image store, the build moving the image name
+        # makes Docker forget the previous image, even while a container still
+        # runs it, so it could neither be inspected nor brought back afterwards.
+        container = self.docker.inspect_container(self.target)
+        old_image_id = str(container.get("Image", ""))
+        try:
+            if not old_image_id:
+                raise DockerError(404, "the running container reports no image")
+            old_image = self.docker.inspect_image(old_image_id)
+        except DockerError as exc:
+            raise UpdateFailed(
+                "Docker no longer knows the image the running ARPVPN container was started from, so an update "
+                "could not be rolled back. Run docker/up.sh in the ARPVPN folder once, then update from here."
+            ) from exc
+        backup = self.backup_ref(image)
+        backup_repository, backup_tag = self.split_image(backup)
+        self.docker.tag_image(old_image_id, backup_repository, backup_tag)
+        replaced = False
+        try:
+            self.set_status(step="downloading")
+            with tempfile.TemporaryDirectory(prefix="arpvpn-update-") as workdir:
+                context_path = os.path.join(workdir, "context.tar")
+                self.download_context(tag, context_path)
+                self.set_status(step="building")
+                self.pull_base_images(context_path)
+                self.build(context_path, image)
+            self.set_status(step="replacing")
+            replaced = self.replace_container(image, container, old_image_id, old_image, backup)
+        except Exception:
+            if not replaced:
+                # The build may already have moved the image name; point it
+                # back at the running image before the backup name goes.
+                self.restore_image_tag(image, backup, failed_image_id="", quiet=True)
+            raise
+        finally:
+            try:
+                self.docker.remove_image(backup)
+            except DockerError:
+                pass
 
     def download_context(self, tag: str, context_path: str):
         url = self.tarball_url.format(repo=self.repository, tag=tag)
@@ -402,16 +446,15 @@ class Updater:
             self.sleep(3)
         return False
 
-    def replace_container(self, image: str):
+    def replace_container(self, image: str, container: Dict[str, Any], old_image_id: str,
+                          old_image: Dict[str, Any], backup: str) -> bool:
+        """Swap the running container for one from the new image. Returns True once it is replaced."""
         name = self.target
         old_name = f"{name}{OLD_SUFFIX}"
-        container = self.docker.inspect_container(name)
-        old_image_id = container.get("Image", "")
-        old_image = self.docker.inspect_image(old_image_id) if old_image_id else {}
         new_image = self.docker.inspect_image(image)
         if new_image.get("Id") == old_image_id:
             self.log("The built image is identical to the running one; nothing to replace.")
-            return
+            return True
         spec = self._creation_spec(container, old_image, image, new_image.get("Id", ""))
         try:
             self.docker.remove_container(old_name, force=True)
@@ -430,13 +473,10 @@ class Updater:
             self.log(f"Starting the new container failed: {exc}")
             healthy = False
         if healthy:
+            # The previous image goes when its backup name is removed.
             self.log("New container is healthy; removing the previous one.")
             self.docker.remove_container(old_name, force=True)
-            try:
-                self.docker.remove_image(old_image_id)
-            except DockerError:
-                pass
-            return
+            return True
         self.set_status(step="rolling back")
         try:
             for line in self.docker.container_logs(name, tail=40).splitlines():
@@ -450,17 +490,17 @@ class Updater:
             pass
         self.docker.rename_container(old_name, name)
         self.docker.start_container(name)
-        self.restore_image_tag(image, old_image_id, new_image.get("Id", ""))
+        self.restore_image_tag(image, backup, new_image.get("Id", ""))
         raise UpdateFailed("The new version did not start correctly, so the previous version was restored.")
 
-    def restore_image_tag(self, image: str, old_image_id: str, failed_image_id: str):
+    def restore_image_tag(self, image: str, backup: str, failed_image_id: str, quiet: bool = False):
         """Point the image name back at the previous build so a later compose up cannot start the failed one."""
-        repository, _, tag = image.rpartition(":")
-        if not repository or "/" in tag:
-            repository, tag = image, "latest"
+        repository, tag = self.split_image(image)
         try:
-            self.docker.tag_image(old_image_id, repository, tag)
-            self.log(f"Image {image} points at the previous build again.")
+            old_image_id = self.docker.inspect_image(backup).get("Id", "")
+            self.docker.tag_image(backup, repository, tag)
+            if not quiet:
+                self.log(f"Image {image} points at the previous build again.")
         except DockerError as exc:
             self.log(f"WARNING: could not re-tag {image} to the previous build: {exc}")
             return

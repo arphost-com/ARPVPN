@@ -4,6 +4,18 @@
 
 #### ARPVPN is a self-hosted WireGuard control plane with a web UI and API for operating client VPN and site-to-site connectivity.
 
+## New: update ARPVPN from GitHub in the web UI
+
+<img src="docs/images/arpvpn-updater.png" alt="Settings, Updates tab installing ARPVPN 3.2.8 from GitHub" width="900" />
+
+ARPVPN now updates itself from the releases in this GitHub repository. Open **Settings > Updates** to see the installed version, the newest release and the changelog for everything in between, then click **Install**. The Progress box shows each step while it runs.
+
+- The work is done by a separate `arpvpn-updater` container, so the web container never holds the Docker socket. It only acts on release tags from `arphost-com/ARPVPN` and publishes no ports.
+- It downloads the release, builds it on your own server, swaps the ARPVPN container and waits for the new version to report healthy. If it does not, it puts the previous version back by itself and tells you why.
+- Your data folder, interfaces and peers stay as they are, and nothing is pulled from a private registry.
+- `docker/up.sh` starts the updater next to ARPVPN, so installs made with it get this automatically.
+- An install older than 3.2.9 whose update stops with `No such image` or `no active sessions` needs one manual update. Run `git pull` in the checkout and then `./up.sh` in its `docker` folder, and the Updates tab works from then on.
+
 <img width="1376" height="1153" alt="Screenshot 2026-05-18 at 6 05 14 AM" src="https://github.com/user-attachments/assets/581a49a7-3c0a-426c-b897-2e2cf99aaa19" />
 <img width="1378" height="1156" alt="Screenshot 2026-05-18 at 6 04 55 AM" src="https://github.com/user-attachments/assets/cc4728e7-9c96-40b1-b4c8-923cec704e6a" />
 

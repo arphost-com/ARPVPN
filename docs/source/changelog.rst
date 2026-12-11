@@ -6,6 +6,29 @@ All notable changes to this project will be documented here.
 .. note::
     ARPVPN is adhered to `Semantic Versioning <https://semver.org/>`__.
 
+3.2.9
+-----
+
+* Fixed in-app updates failing right after the build with ``Docker API 404: No
+  such image`` on servers whose Docker uses the containerd image store, the
+  default for new Docker 29 installs. When the new build took the image name,
+  Docker forgot the image the running container came from, so the updater
+  could not read it and could not have rolled back to it. The updater now gives
+  the running image a second name (``arpvpn:local-pre-update``) before it
+  builds, rolls back from that name, and removes it when the update is done.
+  An install that already ran into this has to be updated once by hand with
+  ``git pull`` and ``docker/up.sh``, because the update runs the installed
+  version's updater.
+* The pipeline now runs a real update and a real rollback against a throwaway
+  Docker engine with the containerd image store.
+* The image build now falls back to the official GitHub mirror of
+  wireguard-tools, checked against its own pinned checksum, when
+  ``git.zx2c4.com`` fails or sends something that does not match its checksum,
+  and retries each source longer. That server was returning intermittent 502
+  errors and empty replies, which failed both the pipeline and in-app updates.
+  Only an archive that matches its own pinned checksum is ever used.
+* The README describes the in-app updater, with a screenshot.
+
 3.2.8
 -----
 

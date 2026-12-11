@@ -74,7 +74,7 @@ def test_release_metadata_validator_passes_for_repository_state():
     )
 
     assert completed.returncode == 0, completed.stderr
-    assert "3.2.8" in completed.stdout
+    assert "3.2.9" in completed.stdout
 
 
 def _config_load_calls(path: Path):
@@ -278,4 +278,88 @@ def test_page_scripts_are_tested_in_a_throwaway_node_image():
     assert 'docker image rm "$NODE_TEST_IMAGE"' in script
     assert '"$CI_PROJECT_DIR:/src:ro"' in script
     assert (ROOT / "tests/js/route_rows.test.mjs").exists()
+
+
+def test_every_pipeline_runs_the_updater_against_a_containerd_store_engine():
+    script = "\n".join(load_pipeline()["security:image"]["script"])
+    assert script.index("./scripts/ci/smoke_updater_engine.sh") < script.index("trivy image")
+    source = (ROOT / "scripts/ci/smoke_updater_engine.sh").read_text(encoding="utf-8")
+    assert "containerd-snapshotter" in source and "trap cleanup EXIT" in source
+    assert 'docker image rm "$engine_image"' in source
+    check = (ROOT / "scripts/ci/updater_engine_check.py").read_text(encoding="utf-8")
+    assert "io.containerd.snapshotter.v1" in check
+
+
+def test_wireguard_tools_download_has_a_checked_fallback():
+    source = (ROOT / "scripts/install.sh").read_text(encoding="utf-8")
+    assert "https://git.zx2c4.com/wireguard-tools/snapshot/" in source
+    assert "https://github.com/WireGuard/wireguard-tools/archive/refs/tags/" in source
+    assert "af459827b80bfd31b83b08077f4b5843acb7d18ad9a33a2ef532d3090f291fbf" in source
+    assert "859f8af03702db5e5c43f8ece77f5ebef40a2f4627c3e03997a031d4940ea9bc" in source
+    assert "checksum mismatch" in source
+
+
+def test_scripts_the_build_and_pipeline_run_are_executable():
+    import os
+    for path in ["scripts/install.sh", "build.sh", "docker/up.sh", *sorted(
+            str(p.relative_to(ROOT)) for p in (ROOT / "scripts/ci").glob("*.sh"))]:
+        assert os.access(ROOT / path, os.X_OK), f"{path} lost its executable bit"
+
+
+def _run_wireguard_download(tmp_path, primary_body, mirror_body):
+    import hashlib
+    import os
+    import stat
+    source = (ROOT / "scripts/install.sh").read_text(encoding="utf-8")
+    start = source.index("install_wireguard_tools_from_source() {")
+    function = source[start:source.index("\n}\n", start) + 3]
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (tmp_path / "primary").write_bytes(primary_body)
+    (tmp_path / "mirror").write_bytes(mirror_body)
+    stubs = {
+        # curl: write the file that stands in for the URL, like an HTTP 200.
+        "curl": '#!/bin/bash\nout=""; url=""\nwhile [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift 2;; '
+                'http*) url="$1"; shift;; *) shift;; esac; done\n'
+                'case "$url" in *zx2c4*) cp "$STUB/primary" "$out";; *github*) cp "$STUB/mirror" "$out";; esac\n',
+        "tar": '#!/bin/bash\ncat "$2" > "$STUB/used"\n',
+        "make": "#!/bin/bash\nexit 0\n",
+        "wg": "#!/bin/bash\necho wireguard-tools\n",
+    }
+    for name, body in stubs.items():
+        path = bin_dir / name
+        path.write_text(body)
+        path.chmod(path.stat().st_mode | stat.S_IXUSR)
+    script = (
+        "set -euo pipefail\n"
+        'debug() { :; }; info() { :; }; warn() { echo "WARN $*" >&2; }; fatal() { echo "FATAL $*" >&2; }\n'
+        'WIREGUARD_TOOLS_VERSION=1.0.20260223\n'
+        f'WIREGUARD_TOOLS_SHA256={hashlib.sha256(b"primary-good").hexdigest()}\n'
+        f'WIREGUARD_TOOLS_MIRROR_SHA256={hashlib.sha256(b"mirror-good").hexdigest()}\n'
+        + function + "install_wireguard_tools_from_source\n"
+    )
+    env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", STUB=str(tmp_path))
+    result = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
+    used = (tmp_path / "used").read_bytes() if (tmp_path / "used").exists() else None
+    return result, used
+
+
+def test_wireguard_tools_empty_reply_falls_back_to_the_verified_mirror(tmp_path):
+    result, used = _run_wireguard_download(tmp_path, b"", b"mirror-good")
+    assert result.returncode == 0, result.stderr
+    assert used == b"mirror-good"
+    assert "checksum mismatch" in result.stderr
+
+
+def test_wireguard_tools_uses_the_primary_source_when_it_verifies(tmp_path):
+    result, used = _run_wireguard_download(tmp_path, b"primary-good", b"mirror-good")
+    assert result.returncode == 0, result.stderr
+    assert used == b"primary-good"
+
+
+def test_wireguard_tools_never_uses_an_unverified_archive(tmp_path):
+    result, used = _run_wireguard_download(tmp_path, b"tampered", b"also tampered")
+    assert result.returncode != 0
+    assert used is None
+    assert "Unable to get a verified copy" in result.stderr
 
