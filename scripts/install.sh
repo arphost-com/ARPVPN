@@ -77,16 +77,18 @@ install_wireguard_tools_from_source() {
         fi
         actual_sha256="$(sha256sum "$candidate" | awk '{print $1}')"
         if [[ "$actual_sha256" != "$source_sha256" ]]; then
-            rm -rf "$tmp_dir"
-            fatal "WireGuard Tools checksum mismatch for $source_url: expected $source_sha256, got $actual_sha256."
-            exit 1
+            # Seen from git.zx2c4.com as an empty reply with a success code.
+            # Nothing unverified is ever used, so try the next source.
+            warn "WireGuard Tools checksum mismatch for $source_url: expected $source_sha256, got $actual_sha256."
+            rm -f "$candidate"
+            continue
         fi
         tarball="$candidate"
         break
     done
     if [[ -z "$tarball" ]]; then
         rm -rf "$tmp_dir"
-        fatal "Unable to download WireGuard Tools $version from git.zx2c4.com or its GitHub mirror; try again later."
+        fatal "Unable to get a verified copy of WireGuard Tools $version from git.zx2c4.com or its GitHub mirror; try again later."
         exit 1
     fi
 

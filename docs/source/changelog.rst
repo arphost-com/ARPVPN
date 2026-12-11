@@ -23,9 +23,10 @@ All notable changes to this project will be documented here.
   Docker engine with the containerd image store.
 * The image build now falls back to the official GitHub mirror of
   wireguard-tools, checked against its own pinned checksum, when
-  ``git.zx2c4.com`` fails, and retries each source longer. That server was
-  returning intermittent 502 errors, which failed both the pipeline and in-app
-  updates.
+  ``git.zx2c4.com`` fails or sends something that does not match its checksum,
+  and retries each source longer. That server was returning intermittent 502
+  errors and empty replies, which failed both the pipeline and in-app updates.
+  Only an archive that matches its own pinned checksum is ever used.
 * The README describes the in-app updater, with a screenshot.
 
 3.2.8

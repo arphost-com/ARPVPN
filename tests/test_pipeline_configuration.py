@@ -305,3 +305,61 @@ def test_scripts_the_build_and_pipeline_run_are_executable():
             str(p.relative_to(ROOT)) for p in (ROOT / "scripts/ci").glob("*.sh"))]:
         assert os.access(ROOT / path, os.X_OK), f"{path} lost its executable bit"
 
+
+def _run_wireguard_download(tmp_path, primary_body, mirror_body):
+    import hashlib
+    import os
+    import stat
+    source = (ROOT / "scripts/install.sh").read_text(encoding="utf-8")
+    start = source.index("install_wireguard_tools_from_source() {")
+    function = source[start:source.index("\n}\n", start) + 3]
+    bin_dir = tmp_path / "bin"
+    bin_dir.mkdir()
+    (tmp_path / "primary").write_bytes(primary_body)
+    (tmp_path / "mirror").write_bytes(mirror_body)
+    stubs = {
+        # curl: write the file that stands in for the URL, like an HTTP 200.
+        "curl": '#!/bin/bash\nout=""; url=""\nwhile [ $# -gt 0 ]; do case "$1" in -o) out="$2"; shift 2;; '
+                'http*) url="$1"; shift;; *) shift;; esac; done\n'
+                'case "$url" in *zx2c4*) cp "$STUB/primary" "$out";; *github*) cp "$STUB/mirror" "$out";; esac\n',
+        "tar": '#!/bin/bash\ncat "$2" > "$STUB/used"\n',
+        "make": "#!/bin/bash\nexit 0\n",
+        "wg": "#!/bin/bash\necho wireguard-tools\n",
+    }
+    for name, body in stubs.items():
+        path = bin_dir / name
+        path.write_text(body)
+        path.chmod(path.stat().st_mode | stat.S_IXUSR)
+    script = (
+        "set -euo pipefail\n"
+        'debug() { :; }; info() { :; }; warn() { echo "WARN $*" >&2; }; fatal() { echo "FATAL $*" >&2; }\n'
+        'WIREGUARD_TOOLS_VERSION=1.0.20260223\n'
+        f'WIREGUARD_TOOLS_SHA256={hashlib.sha256(b"primary-good").hexdigest()}\n'
+        f'WIREGUARD_TOOLS_MIRROR_SHA256={hashlib.sha256(b"mirror-good").hexdigest()}\n'
+        + function + "install_wireguard_tools_from_source\n"
+    )
+    env = dict(os.environ, PATH=f"{bin_dir}:{os.environ['PATH']}", STUB=str(tmp_path))
+    result = subprocess.run(["bash", "-c", script], env=env, capture_output=True, text=True)
+    used = (tmp_path / "used").read_bytes() if (tmp_path / "used").exists() else None
+    return result, used
+
+
+def test_wireguard_tools_empty_reply_falls_back_to_the_verified_mirror(tmp_path):
+    result, used = _run_wireguard_download(tmp_path, b"", b"mirror-good")
+    assert result.returncode == 0, result.stderr
+    assert used == b"mirror-good"
+    assert "checksum mismatch" in result.stderr
+
+
+def test_wireguard_tools_uses_the_primary_source_when_it_verifies(tmp_path):
+    result, used = _run_wireguard_download(tmp_path, b"primary-good", b"mirror-good")
+    assert result.returncode == 0, result.stderr
+    assert used == b"primary-good"
+
+
+def test_wireguard_tools_never_uses_an_unverified_archive(tmp_path):
+    result, used = _run_wireguard_download(tmp_path, b"tampered", b"also tampered")
+    assert result.returncode != 0
+    assert used is None
+    assert "Unable to get a verified copy" in result.stderr
+
