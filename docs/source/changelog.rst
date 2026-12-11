@@ -21,6 +21,11 @@ All notable changes to this project will be documented here.
   version's updater.
 * The pipeline now runs a real update and a real rollback against a throwaway
   Docker engine with the containerd image store.
+* The image build now falls back to the official GitHub mirror of
+  wireguard-tools, checked against its own pinned checksum, when
+  ``git.zx2c4.com`` fails, and retries each source longer. That server was
+  returning intermittent 502 errors, which failed both the pipeline and in-app
+  updates.
 * The README describes the in-app updater, with a screenshot.
 
 3.2.8

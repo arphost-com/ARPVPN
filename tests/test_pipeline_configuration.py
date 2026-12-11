@@ -289,3 +289,12 @@ def test_every_pipeline_runs_the_updater_against_a_containerd_store_engine():
     check = (ROOT / "scripts/ci/updater_engine_check.py").read_text(encoding="utf-8")
     assert "io.containerd.snapshotter.v1" in check
 
+
+def test_wireguard_tools_download_has_a_checked_fallback():
+    source = (ROOT / "scripts/install.sh").read_text(encoding="utf-8")
+    assert "https://git.zx2c4.com/wireguard-tools/snapshot/" in source
+    assert "https://github.com/WireGuard/wireguard-tools/archive/refs/tags/" in source
+    assert "af459827b80bfd31b83b08077f4b5843acb7d18ad9a33a2ef532d3090f291fbf" in source
+    assert "859f8af03702db5e5c43f8ece77f5ebef40a2f4627c3e03997a031d4940ea9bc" in source
+    assert "checksum mismatch" in source
+
