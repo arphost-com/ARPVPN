@@ -6,6 +6,16 @@ All notable changes to this project will be documented here.
 .. note::
     ARPVPN is adhered to `Semantic Versioning <https://semver.org/>`__.
 
+3.2.10
+------
+
+* Settings > Updates no longer shows the result of an update that belongs to
+  an earlier install. After a failed in-app update was fixed by updating by
+  hand, the tab kept showing the old ``Docker API 404: No such image`` error
+  and its log, so the updater looked broken while it was ready. A finished
+  update is now only shown while the installed version is the one it started
+  from (after a failure) or the one it installed (after a success).
+
 3.2.9
 -----
 

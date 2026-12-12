@@ -121,6 +121,53 @@ def test_status_reports_available_update_and_changes(manager, tmp_path):
     assert status["can_update"] is True
 
 
+def write_job(tmp_path, **status):
+    state_dir = tmp_path / ".updater"
+    state_dir.mkdir(exist_ok=True)
+    (state_dir / "status.json").write_text(json.dumps(status))
+    (state_dir / "update.log").write_text("old log line\n")
+
+
+def test_failure_from_an_older_install_is_not_shown_after_a_manual_update(manager, tmp_path):
+    # docker03: a 3.2.7 -> 3.2.8 update failed, then 3.2.9 went in by hand.
+    write_heartbeat(tmp_path)
+    write_job(tmp_path, state="failed", step="done", from_version="2.9.0", target_tag="v3.0.0",
+              finished_at="2026-12-11T14:09:03Z", message="Unexpected failure: Docker API 404")
+    job = manager.status()["job"]
+    assert job["state"] == "idle"
+    assert job["log"] == ""
+    assert "message" not in job
+    assert job["previous"]["state"] == "failed"
+    assert manager.status()["can_update"] is True
+
+
+def test_failure_on_the_running_version_is_still_shown(manager, tmp_path):
+    write_heartbeat(tmp_path)
+    write_job(tmp_path, state="failed", step="done", from_version="3.0.8", target_tag="v3.1.0",
+              message="Build failed")
+    job = manager.status()["job"]
+    assert job["state"] == "failed"
+    assert job["message"] == "Build failed"
+    assert "old log line" in job["log"]
+
+
+def test_success_into_the_running_version_is_still_shown(manager, tmp_path):
+    write_job(tmp_path, state="success", step="done", from_version="3.0.7", target_tag="v3.0.8",
+              message="Updated")
+    assert manager.job_state()["state"] == "success"
+
+
+def test_success_into_another_version_is_hidden(manager, tmp_path):
+    write_job(tmp_path, state="success", step="done", from_version="3.0.5", target_tag="v3.0.6",
+              message="Updated")
+    assert manager.job_state()["state"] == "idle"
+
+
+def test_running_job_is_never_hidden(manager, tmp_path):
+    write_job(tmp_path, state="running", step="building", from_version="2.0.0", target_tag="v2.1.0")
+    assert manager.job_state()["state"] == "running"
+
+
 def test_request_update_writes_request_file(manager, tmp_path):
     write_heartbeat(tmp_path)
     request = manager.request_update("v3.1.0", requested_by="admin")
