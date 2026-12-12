@@ -217,10 +217,42 @@ class UpdateManager:
             "heartbeat_age_seconds": age,
         }
 
+    @staticmethod
+    def _is_stale(status: Dict[str, Any]) -> bool:
+        """Say whether a finished job describes an install that is no longer running.
+
+        A failed update leaves the old version running, and a successful one
+        leaves the target version running. When the installed version is
+        neither, ARPVPN was updated some other way (for example with ``git
+        pull`` and ``docker/up.sh``), so the result no longer describes this
+        install and must not be shown as the current state.
+        """
+        if status.get("state") not in ("failed", "success"):
+            return False
+        installed = parse_version(current_release)
+        if installed is None:
+            return False
+        known = {parse_version(str(status.get("from_version") or ""))}
+        if status.get("state") == "success":
+            known.add(parse_release_tag(str(status.get("target_tag") or "")))
+        known.discard(None)
+        return bool(known) and installed not in known
+
     def job_state(self) -> Dict[str, Any]:
         status = _read_json(self._updater_path(STATUS_FILENAME)) or {"state": "idle"}
+        if self._is_stale(status):
+            status = {
+                "state": "idle",
+                "previous": {
+                    key: status.get(key)
+                    for key in ("state", "target_tag", "from_version", "finished_at")
+                },
+            }
+            log = ""
+        else:
+            log = _tail(self._updater_path(LOG_FILENAME), LOG_TAIL_LINES)
         status["request_pending"] = os.path.exists(self.request_path())
-        status["log"] = _tail(self._updater_path(LOG_FILENAME), LOG_TAIL_LINES)
+        status["log"] = log
         return status
 
     def status(self, force_check: bool = False) -> Dict[str, Any]:
